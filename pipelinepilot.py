@@ -2196,18 +2196,28 @@ class DetailWindow(ctk.CTkToplevel):
             font=ctk.CTkFont(size=13, weight="bold"),
             text_color=C_BLUE,
         ).pack(side="left")
-        ctk.CTkButton(
-            fit_header_row,
-            text="⚡  Run Fit Analysis",
-            command=self._run_fit_analysis,
-            fg_color=C_ACCENT,
-            hover_color="#c73652",
-            text_color="white",
-            font=ctk.CTkFont(size=11, weight="bold"),
-            height=30,
-            width=150,
-            corner_radius=6,
-        ).pack(side="right")
+        # ADR-017: three owner-started actions on their own row under the
+        # heading (three buttons do not fit beside it). Packed right to left, so
+        # the on-screen order is Run Fit Analysis, Tailor Resume, Write Cover Letter.
+        fit_button_row = ctk.CTkFrame(main, fg_color="transparent")
+        fit_button_row.pack(fill="x", pady=(0, 6))
+        for text, command, color, hover, width in (
+            ("Write Cover Letter", self._write_cover_letter, C_PANEL, C_BLUE, 140),
+            ("Tailor Resume", self._tailor_resume, C_PANEL, C_BLUE, 120),
+            ("⚡  Run Fit Analysis", self._run_fit_analysis, C_ACCENT, "#c73652", 150),
+        ):
+            ctk.CTkButton(
+                fit_button_row,
+                text=text,
+                command=command,
+                fg_color=color,
+                hover_color=hover,
+                text_color="white",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                height=30,
+                width=width,
+                corner_radius=6,
+            ).pack(side="right", padx=(6, 0))
         ctk.CTkFrame(main, height=1, fg_color=C_PANEL).pack(fill="x", pady=(0, 8))
         fit = opp.get("fit_score")
         threshold = opp.get("fit_threshold", 0.65)
@@ -2448,7 +2458,18 @@ class DetailWindow(ctk.CTkToplevel):
         self.destroy()
 
     def _run_fit_analysis(self):
-        """Validate config and launch the automated fit analysis."""
+        """Validate config and launch the fit analysis."""
+        self._run_action("fit")
+
+    def _tailor_resume(self):
+        """Validate config and launch resume tailoring (ADR-017)."""
+        self._run_action("resume")
+
+    def _write_cover_letter(self):
+        """Validate config and launch the cover letter (ADR-017)."""
+        self._run_action("cover_letter")
+
+    def _run_action(self, action: str):
         cfg = self.cfg
         resume_path = cfg.get("resume_path", "").strip()
         if not resume_path:
@@ -2465,7 +2486,7 @@ class DetailWindow(ctk.CTkToplevel):
                 "Set the agent vault account and Anthropic key vault item ID in Settings."
             )
             return
-        AnalysisProgressDialog(self, self.opp, self.db_path, self.cfg)
+        AnalysisProgressDialog(self, self.opp, self.db_path, self.cfg, action=action)
 
 
 # ─────────────────────────────────────────────
@@ -2484,7 +2505,7 @@ class ConsistencyWindow(ctk.CTkToplevel):
         "active_only_archived": "Folder in job search root, record archived",
         "both_or_neither": "Folder in both roots, or in neither (resolve by hand)",
         "folder_no_record": "Folder with no record (report only: add a record or move the folder)",
-        "resume_pair": "Resume and trace need attention (report only: first check for a renamed or removed resume; re-running the analysis regenerates the resume)",
+        "resume_pair": "Resume and trace need attention (report only: first check for a renamed or removed resume; use Tailor Resume to regenerate the resume)",
     }
 
     def __init__(self, parent, db_path, issues: dict):
@@ -2577,21 +2598,58 @@ class ConsistencyWindow(ctk.CTkToplevel):
 
 class AnalysisProgressDialog(ctk.CTkToplevel):
     """
-    Progress dialog for the automated fit analysis.
+    Progress dialog for one of the three actions (ADR-017): the fit analysis,
+    resume tailoring, or the cover letter.
     Kicks off fit_analysis_engine in a background thread.
-    Shows live step-by-step status. On success displays score + file list,
-    then closes and refreshes the parent detail view.
+    Shows live step-by-step status. On success displays the result and the
+    file list, then closes and refreshes the parent detail view.
     """
 
-    def __init__(self, parent, opp: dict, db_path, cfg: dict):
+    # Wording and stage cards per action.
+    ACTIONS = {
+        "fit": {
+            "stages": fit_analysis_engine.FIT_STAGES,
+            "title": "Analyzing",
+            "done": "Analysis complete.",
+            "done_warn": "Analysis complete, with warnings.",
+            "failed": "Analysis failed.",
+            "busy_title": "Analysis Running",
+            "busy": "Please wait for the analysis to complete.",
+        },
+        "resume": {
+            "stages": fit_analysis_engine.RESUME_STAGES,
+            "title": "Tailoring Resume",
+            "headline": "Tailored Resume",
+            "done": "Resume tailoring complete.",
+            "done_warn": "Resume tailoring complete, with warnings.",
+            "failed": "Resume tailoring failed.",
+            "busy_title": "Resume Tailoring Running",
+            "busy": "Please wait for the resume tailoring to complete.",
+        },
+        "cover_letter": {
+            "stages": fit_analysis_engine.COVER_LETTER_STAGES,
+            "title": "Writing Cover Letter",
+            "headline": "Cover Letter",
+            "done": "Cover letter complete.",
+            "done_warn": "Cover letter complete, with warnings.",
+            "failed": "Cover letter failed.",
+            "busy_title": "Cover Letter Running",
+            "busy": "Please wait for the cover letter to complete.",
+        },
+    }
+
+    def __init__(self, parent, opp: dict, db_path, cfg: dict, action: str = "fit"):
         super().__init__(parent)
         self.parent_window = parent
         self.opp = opp
         self.db_path = db_path
         self.cfg = cfg
+        self.action = action
+        self._words = self.ACTIONS[action]
+        self._stages = self._words["stages"]
         self._done = False
 
-        self.title(f"Analyzing — {opp['company_name']}")
+        self.title(f"{self._words['title']} — {opp['company_name']}")
         self.geometry("540x580")
         self.resizable(False, False)
         self.grab_set()
@@ -2614,9 +2672,9 @@ class AnalysisProgressDialog(ctk.CTkToplevel):
             font=ctk.CTkFont(size=12), text_color=C_MUTED,
         ).pack(anchor="w", pady=(0, 20))
 
-        # Stage cards grid (2 columns × 3 rows)
+        # Stage cards grid (2 columns), one card per stage of this action
         self._stage_cards = {}
-        stages = fit_analysis_engine.ANALYSIS_STAGES
+        stages = self._stages
         grid = ctk.CTkFrame(f, fg_color="transparent")
         grid.pack(fill="x", pady=(0, 16))
         grid.columnconfigure((0, 1), weight=1)
@@ -2678,7 +2736,8 @@ class AnalysisProgressDialog(ctk.CTkToplevel):
         ctk.CTkLabel(
             self._results_card, textvariable=self._rec_var,
             font=ctk.CTkFont(size=13), text_color=C_TEXT,
-        ).pack()
+            wraplength=440, justify="center",
+        ).pack(padx=14)
         self._files_var = ctk.StringVar()
         ctk.CTkLabel(
             self._results_card, textvariable=self._files_var,
@@ -2706,28 +2765,41 @@ class AnalysisProgressDialog(ctk.CTkToplevel):
         )
 
     def _start(self):
-        fit_analysis_engine.run_fit_analysis(
+        common = dict(
             db_path=self.db_path,
             # ADR-014: resolve the folder (archive root when archived)
             job_search_root=str(database.get_folder_path(self.db_path, self.opp).parent),
             folder_name=self.opp["folder_name"],
             resume_path=self.cfg.get("resume_path", ""),
-            fit_threshold=self.cfg.get("fit_threshold", 0.65),
             on_success=self._handle_success,
             on_error=self._handle_error,
             progress_cb=self._handle_progress,
             context_skill_path=self.cfg.get("context_skill_path", ""),
             model=self.cfg.get(JFA_MODEL_KEY, ""),
-            resume_pool_path=self.cfg.get(RESUME_POOL_PATH_KEY, ""),
-            file_owner=self.cfg.get(FILE_OWNER_KEY, ""),
         )
+        if self.action == "resume":
+            fit_analysis_engine.run_resume_tailoring(
+                resume_pool_path=self.cfg.get(RESUME_POOL_PATH_KEY, ""),
+                file_owner=self.cfg.get(FILE_OWNER_KEY, ""),
+                **common,
+            )
+        elif self.action == "cover_letter":
+            fit_analysis_engine.run_cover_letter(
+                file_owner=self.cfg.get(FILE_OWNER_KEY, ""),
+                **common,
+            )
+        else:
+            fit_analysis_engine.run_fit_analysis(
+                fit_threshold=self.cfg.get("fit_threshold", 0.65),
+                **common,
+            )
 
     def _handle_progress(self, step: str, detail: str = "", stage: str = None):
         def _update():
             self._step_var.set(step)
             self._detail_var.set(detail)
             if stage and stage != "complete":
-                stage_ids = [s[0] for s in fit_analysis_engine.ANALYSIS_STAGES]
+                stage_ids = [s[0] for s in self._stages]
                 if stage in stage_ids:
                     current_idx = stage_ids.index(stage)
                     for i, sid in enumerate(stage_ids):
@@ -2763,23 +2835,30 @@ class AnalysisProgressDialog(ctk.CTkToplevel):
         def _update():
             self._done = True
             # Mark all stages complete
-            for stage_id, _, _ in fit_analysis_engine.ANALYSIS_STAGES:
+            for stage_id, _, _ in self._stages:
                 self._set_card_state(stage_id, "complete")
-            self._step_var.set("Analysis complete.")
+            self._step_var.set(self._words["done"])
             self._detail_var.set("")
             warnings = result.get("warnings") or []
             if warnings:  # ADR-015 Amendment 6: a file left in place is never shown as all green
-                self._step_var.set("Analysis complete, with warnings.")
+                self._step_var.set(self._words["done_warn"])
                 self._error_var.set("\n".join(warnings))
                 self._error_lbl.pack(anchor="w", pady=(14, 8))
-            rec = ("APPLY" if result["fit_score"] >= 0.75 else
-                   "HOLD" if result["fit_score"] >= 0.60 else "PASS")
-            self._score_var.set(f"Fit Score: {result['fit_score']:.0%}")
-            self._rec_var.set(f"Recommendation: {rec}")
-            self._files_var.set(
-                "Files written to opportunity folder:\n" +
-                "\n".join(f"  • {f.name}" for f in output_files)
-            )
+            if self.action == "fit":
+                rec = ("APPLY" if result["fit_score"] >= 0.75 else
+                       "HOLD" if result["fit_score"] >= 0.60 else "PASS")
+                self._score_var.set(f"Fit Score: {result['fit_score']:.0%}")
+                self._rec_var.set(f"Recommendation: {rec}")
+            else:  # ADR-017: no score for these; show what the action reported
+                self._score_var.set(self._words["headline"])
+                self._rec_var.set(result.get("message", ""))
+            if output_files:
+                self._files_var.set(
+                    "Files written to opportunity folder:\n" +
+                    "\n".join(f"  • {f.name}" for f in output_files)
+                )
+            else:
+                self._files_var.set("No file was written.")
             self._results_card.pack(fill="x", pady=(16, 8))
             self._close_btn.pack(anchor="w", pady=(8, 0))
         self.after(0, _update)
@@ -2787,7 +2866,7 @@ class AnalysisProgressDialog(ctk.CTkToplevel):
     def _handle_error(self, message: str):
         def _update():
             self._done = True
-            self._step_var.set("Analysis failed.")
+            self._step_var.set(self._words["failed"])
             self._detail_var.set("")
             self._error_var.set(message)
             self._error_lbl.pack(anchor="w", pady=(14, 8))
@@ -2802,7 +2881,7 @@ class AnalysisProgressDialog(ctk.CTkToplevel):
         self._error_var.set("")
         self._step_var.set("Retrying...")
         self._done = False
-        for stage_id, _, _ in fit_analysis_engine.ANALYSIS_STAGES:
+        for stage_id, _, _ in self._stages:
             self._set_card_state(stage_id, "pending")
         self._start()
 
@@ -2810,7 +2889,7 @@ class AnalysisProgressDialog(ctk.CTkToplevel):
         if self._done:
             self._finish()
         else:
-            messagebox.showwarning("Analysis Running", "Please wait for the analysis to complete.")
+            messagebox.showwarning(self._words["busy_title"], self._words["busy"])
 
     def _finish(self):
         self.destroy()

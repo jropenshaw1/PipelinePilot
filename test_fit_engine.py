@@ -63,9 +63,12 @@ def test_long_jd_passes_whole():
 
 
 def test_voice_ban_6_and_roster_removed():
-    assert "Audio/Visual & Telecom" not in fae.SYSTEM_PROMPT
-    assert "full parenthetical list" not in fae.SYSTEM_PROMPT
-    assert "bans 1-5" in fae.SYSTEM_PROMPT and "bans 1-6" not in fae.SYSTEM_PROMPT
+    # ADR-017: the voice bans moved, unchanged, to the cover letter prompt.
+    for prompt in (fae.SYSTEM_PROMPT, fae.COVER_LETTER_PROMPT):
+        assert "Audio/Visual & Telecom" not in prompt
+        assert "full parenthetical list" not in prompt
+        assert "bans 1-6" not in prompt
+    assert "bans 1-5" in fae.COVER_LETTER_PROMPT
 
 
 def _result(adv):
@@ -112,9 +115,24 @@ def test_over_limit_jd_stops_run_with_no_api_call_and_no_file_changes(tmp_path, 
     assert {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()} == before
 
 
-def test_successful_run_sends_the_identical_full_jd_to_both_calls(tmp_path, monkeypatch):
+def _saved(folder, adv="Led the datacenter exit across many teams."):
+    """A saved fit result in the folder, as a fit analysis run leaves it (ADR-017)."""
+    (folder / fae.TRACE_DIR).mkdir(exist_ok=True)
+    fae.write_fit_result(folder, _result(adv), model="claude-test-1")
+
+
+def _opp(monkeypatch):
+    monkeypatch.setattr(fae.vault, "get_secret", lambda *a, **k: "key")
+    monkeypatch.setattr(fae.database, "get_opportunity",
+                        lambda db, name: {"company_name": "Acme", "role_title": "Director",
+                                          "job_url": None, "status": "New"})
+    monkeypatch.setattr(fae.database, "update_opportunity", lambda *a, **k: None)
+
+
+def test_successful_runs_send_the_identical_full_jd_to_both_calls(tmp_path, monkeypatch):
     """ADR-015 Amendment 3: the analysis call and the tailoring call each
-    receive exactly the JD text loaded from the file, with no truncation."""
+    receive exactly the JD text loaded from the file, with no truncation.
+    ADR-017: the two calls are now separate owner-started actions."""
     pytest.importorskip("anthropic")
     jd = ("Requirements section at the end. " * 700)[:21474]
     folder = tmp_path / "Acme_Director"
@@ -133,11 +151,7 @@ def test_successful_run_sends_the_identical_full_jd_to_both_calls(tmp_path, monk
         seen["tailor"] = jd_text
         raise RuntimeError("stop after the tailoring boundary")
 
-    monkeypatch.setattr(fae.vault, "get_secret", lambda *a, **k: "key")
-    monkeypatch.setattr(fae.database, "get_opportunity",
-                        lambda db, name: {"company_name": "Acme", "role_title": "Director",
-                                          "job_url": None, "status": "New"})
-    monkeypatch.setattr(fae.database, "update_opportunity", lambda *a, **k: None)
+    _opp(monkeypatch)
     monkeypatch.setattr(fae, "_call_api", analysis)
     monkeypatch.setattr(fae, "tailor_resume", tailor)
     monkeypatch.setattr(fae, "parse_master_resume", lambda path: {})
@@ -145,78 +159,75 @@ def test_successful_run_sends_the_identical_full_jd_to_both_calls(tmp_path, monk
                         lambda master, out, run_id: out.write_bytes(b"copy"))
     monkeypatch.setattr(fae, "write_resume_trace",
                         lambda path, **k: path.write_text("trace", encoding="utf-8"))
-    for name in ("generate_fit_summary", "generate_cover_letter", "generate_interview_guide"):
-        monkeypatch.setattr(fae, name, lambda *a, **k: None)
     errors, done = [], []
     t = fae.run_fit_analysis(tmp_path / "x.db", str(tmp_path), "Acme_Director", str(resume), 0.65,
                              on_success=lambda r, f: done.append(f), on_error=errors.append,
                              model="claude-test-1")
     t.join(10)
-    assert errors == [] and len(done) == 1
+    assert errors == [] and len(done) == 1 and "tailor" not in seen
+    t = fae.run_resume_tailoring(tmp_path / "x.db", str(tmp_path), "Acme_Director", str(resume),
+                                 on_success=lambda r, f: done.append(f), on_error=errors.append,
+                                 model="claude-test-1")
+    t.join(10)
+    assert errors == [] and len(done) == 2
     assert len(jd) == 21474
     assert seen["analysis"] == jd and seen["tailor"] == jd
 
 
-def test_run_passes_file_owner_to_cover_letter_and_resume(tmp_path, monkeypatch):
-    """ADR-015 Amendment 5: the file_owner setting reaches both upload-file generators."""
+def test_actions_pass_file_owner_to_cover_letter_and_resume(tmp_path, monkeypatch):
+    """ADR-015 Amendment 5: the file_owner setting reaches both upload-file generators.
+    ADR-017: each generator now has its own action."""
     pytest.importorskip("anthropic")
     folder = tmp_path / "Acme_Director"
     folder.mkdir()
     (folder / "JD_Acme_Director.txt").write_text("We want platforms. " * 20, encoding="utf-8")
     resume = tmp_path / "resume.md"
     resume.write_text("r" * 300, encoding="utf-8")
+    _saved(folder)
     seen = {}
 
     def cover_letter(result, company, role, folder_path, file_owner="", author=""):
         seen["cover_letter"] = file_owner
+        return folder_path / "letter.docx"
 
     def tailored(*a, file_owner="", **k):
         seen["resume"] = file_owner
         return {"resume": None, "trace": None, "state": "master-copy", "retuned": 0,
                 "outcome": "published", "message": "stub"}
 
-    monkeypatch.setattr(fae.vault, "get_secret", lambda *a, **k: "key")
-    monkeypatch.setattr(fae.database, "get_opportunity",
-                        lambda db, name: {"company_name": "Acme", "role_title": "Director",
-                                          "job_url": None, "status": "New"})
-    monkeypatch.setattr(fae.database, "update_opportunity", lambda *a, **k: None)
-    monkeypatch.setattr(fae, "_call_api", lambda *a, **k: _result("Led the datacenter exit across many teams."))
+    _opp(monkeypatch)
+    monkeypatch.setattr(fae, "_call_cover_letter_api",
+                        lambda *a, **k: {"cover_letter": "Dear team,\nBody.\nSincerely,",
+                                         "candidate_contact": {}})
     monkeypatch.setattr(fae, "generate_cover_letter", cover_letter)
     monkeypatch.setattr(fae, "generate_tailored_resume", tailored)
-    for name in ("generate_fit_summary", "generate_interview_guide"):
-        monkeypatch.setattr(fae, name, lambda *a, **k: None)
     errors, done = [], []
-    t = fae.run_fit_analysis(tmp_path / "x.db", str(tmp_path), "Acme_Director", str(resume), 0.65,
-                             on_success=lambda r, f: done.append(f), on_error=errors.append,
-                             model="claude-test-1", file_owner="openshaw")
-    t.join(10)
-    assert errors == [] and len(done) == 1
+    for run in (fae.run_resume_tailoring, fae.run_cover_letter):
+        t = run(tmp_path / "x.db", str(tmp_path), "Acme_Director", str(resume),
+                on_success=lambda r, f: done.append(f), on_error=errors.append,
+                model="claude-test-1", file_owner="openshaw")
+        t.join(10)
+    assert errors == [] and len(done) == 2
     assert seen == {"cover_letter": "openshaw", "resume": "openshaw"}
 
 
-def _run_with_stubs(tmp_path, monkeypatch, tailored, stub_generators=True):
+def _run_with_stubs(tmp_path, monkeypatch, run, **stubs):
+    """Run one of the two later actions (ADR-017) against a folder holding a JD
+    and a saved fit result."""
     pytest.importorskip("anthropic")
     folder = tmp_path / "Acme_Director"
     folder.mkdir(exist_ok=True)
     (folder / "JD_Acme_Director.txt").write_text("We want platforms. " * 20, encoding="utf-8")
     resume = tmp_path / "resume.md"
     resume.write_text("r" * 300, encoding="utf-8")
-    monkeypatch.setattr(fae.vault, "get_secret", lambda *a, **k: "key")
-    monkeypatch.setattr(fae.database, "get_opportunity",
-                        lambda db, name: {"company_name": "Acme", "role_title": "Director",
-                                          "job_url": None, "status": "New"})
-    monkeypatch.setattr(fae.database, "update_opportunity", lambda *a, **k: None)
-    full = {**_result("Led the datacenter exit across many teams."),
-            "cover_letter": "Dear team,\nBody.\nSincerely,", "interview_guide": []}
-    monkeypatch.setattr(fae, "_call_api", lambda *a, **k: full)
-    monkeypatch.setattr(fae, "generate_tailored_resume", tailored)
-    if stub_generators:
-        for name in ("generate_fit_summary", "generate_cover_letter", "generate_interview_guide"):
-            monkeypatch.setattr(fae, name, lambda *a, **k: None)
+    _saved(folder)
+    _opp(monkeypatch)
+    for name, stub in stubs.items():
+        monkeypatch.setattr(fae, name, stub)
     errors, results = [], []
-    t = fae.run_fit_analysis(tmp_path / "x.db", str(tmp_path), "Acme_Director", str(resume), 0.65,
-                             on_success=lambda r, f: results.append((r, f)), on_error=errors.append,
-                             model="claude-test-1", file_owner="pat")
+    t = run(tmp_path / "x.db", str(tmp_path), "Acme_Director", str(resume),
+            on_success=lambda r, f: results.append((r, f)), on_error=errors.append,
+            model="claude-test-1", file_owner="pat")
     t.join(10)
     return folder, errors, results
 
@@ -234,9 +245,13 @@ def test_resume_warning_reaches_the_finish_dialog(tmp_path, monkeypatch, warning
     """ADR-015 Amendment 6 review round 1 (Gee F1): a resume or trace problem is passed
     to on_success in result["warnings"], so the dialog is not shown all green."""
     msg = "tailored: 0 retuned items need review; publication-failed (locked; previous resume kept)"
-    _, errors, results = _run_with_stubs(tmp_path, monkeypatch, _tailored(warning, msg))
+    _, errors, results = _run_with_stubs(tmp_path, monkeypatch, fae.run_resume_tailoring,
+                                         generate_tailored_resume=_tailored(warning, msg))
     assert errors == [] and len(results) == 1
-    assert results[0][0]["warnings"] == ([f"Resume: {msg}"] if warning else [])
+    result, files = results[0]
+    assert result["warnings"] == ([f"Resume: {msg}"] if warning else [])
+    assert result["message"] == f"Resume: {msg}" and files == []
+    assert result["outcome"] == ("publication-failed" if warning else "published")
 
 
 def test_cover_letter_open_in_word_is_kept_and_the_run_finishes(tmp_path, monkeypatch):
@@ -254,13 +269,16 @@ def test_cover_letter_open_in_word_is_kept_and_the_run_finishes(tmp_path, monkey
         real(src, dst)
 
     monkeypatch.setattr(fae, "_replace", locked)
-    _, errors, results = _run_with_stubs(tmp_path, monkeypatch, _tailored(False), stub_generators=False)
+    _, errors, results = _run_with_stubs(
+        tmp_path, monkeypatch, fae.run_cover_letter,
+        _call_cover_letter_api=lambda *a, **k: {"cover_letter": "Dear team,\nBody.\nSincerely,",
+                                                "candidate_contact": {}})
     assert errors == [] and len(results) == 1
     result, files = results[0]
     assert len(result["warnings"]) == 1
     assert result["warnings"][0].startswith("Cover letter: pat_coverletter_Acme.docx not replaced")
     assert "previous file kept (is it open in Word?)" in result["warnings"][0]
     assert old.read_bytes() == b"previous cover letter"
-    assert old not in files                                          # not listed as written
-    assert (folder / "FitAnalysis_Acme.docx").exists() and (folder / "InterviewGuide_Acme_Director.docx").exists()
+    assert files == []                                               # not listed as written
+    assert result["message"] == "The cover letter was not replaced."
     assert not list(folder.glob("*.new"))

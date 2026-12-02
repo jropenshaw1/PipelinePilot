@@ -129,11 +129,13 @@ def test_cover_letter_carries_owner_and_no_tool_trace(tmp_path):
     assert_clean(out, "Pat Example")
 
 
-def test_fit_summary_and_interview_guide_carry_owner(tmp_path):
+def test_fit_summary_carries_owner(tmp_path):
+    """ADR-017 removed the interview guide; the fit summary is the remaining
+    generated document that is not an upload file."""
     result = {"fit_score": 0.7, "advocate_case": "a", "auditor_case": "b", "gaps": [], "alignment": [],
-              "next_steps": [], "role_summary": "", "score_justification": "", "interview_guide": []}
-    for gen in (fae.generate_fit_summary, fae.generate_interview_guide):
-        assert_clean(gen(result, "Acme", "Director", tmp_path, author="Pat Example"), "Pat Example")
+              "next_steps": [], "role_summary": "", "score_justification": ""}
+    assert_clean(fae.generate_fit_summary(result, "Acme", "Director", tmp_path, author="Pat Example"),
+                 "Pat Example")
 
 
 @pytest.mark.parametrize("author, last_modified_by, owner", [

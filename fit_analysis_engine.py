@@ -1,23 +1,23 @@
 # fit_analysis_engine.py — PipelinePilot fit analysis engine
 #
-# Mirrors the Streamlit fit_analysis.py approach:
-#   - One Claude API call returns the analysis, cover letter and interview guide
-#   - A second call tailors the resume from the master and the approved pool;
-#     Python checks every line against its sources (ADR-015)
-#   - Same document styling as the Streamlit output
-#
-# Runs in a background thread. Never blocks the UI.
-# Writes to opportunity folder:
-#   - fit_analysis.md              (YAML → SQLite index)
-#   - _review/TRACE_DO-NOT-UPLOAD-{owner}_resume_{Company}.md  (ADR-015 review
-#     trace; in a subfolder so a file picker never offers it beside the resume)
-#   - FitAnalysis_{Company}.docx
-#   - {owner}_coverletter_{Company}.docx
-#   - {owner}_resume_{Company}.docx
+# Three actions, each started by the owner (ADR-017):
+#   - Run Fit Analysis: one Claude API call returns the fit analysis. Writes
+#       - _review/fit_result.json     (the parsed result, read by the two actions below)
+#       - fit_analysis.md             (YAML → SQLite index)
+#       - FitAnalysis_{Company}.docx
+#   - Tailor Resume: one call tailors the resume from the master and the
+#     approved pool; Python checks every line against its sources (ADR-015). Writes
+#       - {owner}_resume_{Company}.docx
+#       - _review/TRACE_DO-NOT-UPLOAD-{owner}_resume_{Company}.md  (ADR-015 review
+#         trace; in a subfolder so a file picker never offers it beside the resume)
+#   - Write Cover Letter: one call writes the letter from the resume in the
+#     folder (the master when there is none). Writes
+#       - {owner}_coverletter_{Company}.docx
 #   The two upload files use short names because some ATS upload forms reject
 #   long file names (ADR-015 amendment, 2026-11-04). {owner} is the file_owner
 #   config value; blank gives resume_{Company}.docx and coverletter_{Company}.docx.
-#   - InterviewGuide_{Company}_{Role}.docx
+#
+# Each action runs in a background thread. Never blocks the UI.
 
 import copy
 import json
@@ -128,15 +128,21 @@ class InputLimitError(RuntimeError):
     """An input over its ADR-015 §9 cap. Raised before any API call or file
     write; the message names the size and the limit. Neither input is truncated."""
 
-# Stage definitions for the progress dialog.
+# Stage definitions for the progress dialog, one list per action (ADR-017).
 # Each tuple: (stage_id, display_label, subtitle)
-ANALYSIS_STAGES = [
+FIT_STAGES = [
     ("read_inputs",     "Read Inputs",      "JD + Resume"),
-    ("api_call",        "AI Analysis",      "All agents (single call)"),
+    ("api_call",        "AI Analysis",      "Fit analysis (single call)"),
     ("fit_summary",     "Fit Summary",      "Score + alignment report"),
-    ("cover_letter",    "Cover Letter",     "Personalized letter"),
+]
+RESUME_STAGES = [
+    ("read_inputs",     "Read Inputs",      "JD + Resume + saved fit result"),
     ("resume",          "Tailored Resume",  "Tailor, check, publish"),
-    ("interview_guide", "Interview Guide",  "Prep questions + strategies"),
+]
+COVER_LETTER_STAGES = [
+    ("read_inputs",       "Read Inputs",           "JD + Resume + saved fit result"),
+    ("cover_letter_call", "Cover Letter Call",     "One model call"),
+    ("cover_letter",      "Cover Letter Document", "Write the letter"),
 ]
 
 # ─────────────────────────────────────────────
@@ -189,9 +195,42 @@ This is NOT a hard degree requirement.
 Treat "equivalent combination" language as satisfied by extensive relevant experience.
 Only flag degree_required as a genuine gap if the JD explicitly states the degree is mandatory with no equivalency option.
 
-Interview guide: Generate 8–10 targeted interview questions the candidate is likely to face,
-each with a recommended answer strategy that draws on their specific experience.
-Mix behavioral (STAR format), technical, and situational questions relevant to the role.
+You must respond with a JSON object and nothing else. No markdown, no preamble.
+The JSON must have exactly this structure:
+{
+  "role_summary": "2-3 sentence summary of the role",
+  "fit_score": 0.00,
+  "score_justification": "One sentence explaining the score",
+  "alignment": [
+    {"area": "area name", "detail": "how experience maps"}
+  ],
+  "gaps": [
+    {"area": "gap area", "severity": "minor|moderate|significant", "detail": "specific gap description"}
+  ],
+  "advocate_case": "Best honest argument for applying",
+  "auditor_case": "Honest risks and concerns",
+  "next_steps": ["step 1", "step 2", "step 3"]
+}"""
+
+# ─────────────────────────────────────────────
+# Cover letter prompt (ADR-017 Decision 4). The cover letter instructions, the
+# voice bans, the job title rule, the self-check and the contact rule are the
+# text that used to sit in SYSTEM_PROMPT, unchanged. The SOURCE RULE is new:
+# the letter is written from the resume the owner will submit.
+# ─────────────────────────────────────────────
+
+COVER_LETTER_SOURCE_RULE = (
+    "The RESUME in this request is the only source for the candidate's experience, "
+    "accomplishments, numbers and tools. The fit analysis notes show where to place "
+    "emphasis. If they mention something the resume does not contain, leave it out. "
+    "The personal context governs voice and contact details and does not add "
+    "accomplishments the resume lacks."
+)
+
+COVER_LETTER_PROMPT = """You write a cover letter for one job application. The user message gives the
+candidate's resume, the company and role, notes from a fit analysis, and the job description.
+
+SOURCE RULE: """ + COVER_LETTER_SOURCE_RULE + """
 
 Cover letter: Write a full, specific, professional cover letter (3-4 paragraphs). No placeholders.
 Reference actual accomplishments from the resume.
@@ -228,18 +267,6 @@ return an empty string for that field.
 You must respond with a JSON object and nothing else. No markdown, no preamble.
 The JSON must have exactly this structure:
 {
-  "role_summary": "2-3 sentence summary of the role",
-  "fit_score": 0.00,
-  "score_justification": "One sentence explaining the score",
-  "alignment": [
-    {"area": "area name", "detail": "how experience maps"}
-  ],
-  "gaps": [
-    {"area": "gap area", "severity": "minor|moderate|significant", "detail": "specific gap description"}
-  ],
-  "advocate_case": "Best honest argument for applying",
-  "auditor_case": "Honest risks and concerns",
-  "next_steps": ["step 1", "step 2", "step 3"],
   "cover_letter": "Full cover letter text, professional, 3-4 paragraphs, no placeholders",
   "candidate_contact": {
     "name": "Full name from personal context, or empty string",
@@ -247,11 +274,7 @@ The JSON must have exactly this structure:
     "phone": "Phone from personal context, or empty string",
     "location": "City and state from personal context, or empty string",
     "linkedin": "LinkedIn URL from personal context, or empty string"
-  },
-  "resume_highlights": ["bullet 1 tailored to this JD", "bullet 2", "bullet 3", "bullet 4", "bullet 5"],
-  "interview_guide": [
-    {"question": "question text", "type": "behavioral|technical|situational", "strategy": "recommended answer approach drawing on candidate's specific experience"}
-  ]
+  }
 }"""
 
 
@@ -356,11 +379,165 @@ def _call_api(client, jd_text: str, resume_text: str, company: str, role: str,
     except json.JSONDecodeError as e:
         raise RuntimeError(f"API returned invalid JSON: {e}\n\nFirst 500 chars:\n{raw[:500]}")
 
-    # Snap fit_score to 0.05 increments
-    raw_score = float(result.get("fit_score", 0.5))
-    result["fit_score"] = round(round(raw_score / 0.05) * 0.05, 2)
+    # Snap fit_score to 0.05 increments. A missing or non-numeric score is left
+    # as it is, so require_fit_fields() reports it instead of a default hiding it.
+    if isinstance(result, dict) and not fit_result_problems(result, {"fit_score": (int, float)}):
+        result["fit_score"] = round(round(float(result["fit_score"]) / 0.05) * 0.05, 2)
 
     return result
+
+
+# ─────────────────────────────────────────────
+# Saved fit result (ADR-017 Decision 2)
+# _review/fit_result.json holds the parsed fit analysis so Tailor Resume and
+# Write Cover Letter can run later without a second fit call. Readers check
+# the fields they use before the vault is touched; extra keys are ignored and
+# there is no version field.
+# ─────────────────────────────────────────────
+
+FIT_RESULT_NAME = "fit_result.json"
+
+# field -> accepted type(s). The fit files read all of them; the later actions
+# read the subsets below.
+FIT_FIELDS = {
+    "fit_score": (int, float),
+    "role_summary": str,
+    "score_justification": str,
+    "advocate_case": str,
+    "auditor_case": str,
+    "alignment": list,
+    "gaps": list,
+}
+TAILORING_FIELDS = {k: FIT_FIELDS[k] for k in ("alignment", "gaps")}
+COVER_LETTER_FIELDS = {k: FIT_FIELDS[k] for k in ("alignment", "gaps", "advocate_case")}
+
+NO_FIT_RESULT = "Run Fit Analysis first. This opportunity has no saved fit result."
+BAD_FIT_RESULT = ("The saved fit result for this opportunity is damaged or incomplete. "
+                  "Run Fit Analysis again.")
+
+
+def fit_result_problems(result, fields: dict) -> list[str]:
+    """Why `result` cannot be used: [] when it is an object holding every field
+    in `fields` with the right type. Empty lists are valid; extra keys are ignored."""
+    if not isinstance(result, dict):
+        return ["the result is not a JSON object"]
+    problems = []
+    for name, kind in fields.items():
+        if name not in result:
+            problems.append(f"{name} is missing")
+        elif isinstance(result[name], bool) or not isinstance(result[name], kind):
+            want = "a list" if kind is list else "text" if kind is str else "a number"
+            problems.append(f"{name} is not {want}")
+    return problems
+
+
+def require_fit_fields(result) -> None:
+    """ADR-017 Decision 1: the fit response is checked before anything is
+    written, so a response that parses but lacks a field never replaces a saved
+    result or reaches SQLite."""
+    problems = fit_result_problems(result, FIT_FIELDS)
+    if problems:
+        raise RuntimeError(
+            "The fit analysis response is missing required fields or has the wrong "
+            "type for them: " + "; ".join(problems) + ".\n\nNothing was written and "
+            "nothing from an earlier run was replaced. Run Fit Analysis again."
+        )
+
+
+def fit_result_path(folder_path) -> Path:
+    return Path(folder_path) / TRACE_DIR / FIT_RESULT_NAME
+
+
+def write_fit_result(folder_path, result: dict, *, model: str) -> Path:
+    """Stage the result as fit_result.json.new, then replace the file in one
+    step. The caller has already created _review/."""
+    out = fit_result_path(folder_path)
+    saved = dict(result)
+    saved["model"] = model
+    saved["generated_date"] = date.today().isoformat()
+    _write_replacing(out, json.dumps(saved, ensure_ascii=False, indent=1))
+    return out
+
+
+def load_fit_result(folder_path, fields: dict) -> dict:
+    """The saved fit result, checked for the fields the calling action reads.
+    Raises RuntimeError with the owner-facing message; called before the vault."""
+    path = fit_result_path(folder_path)
+    if not path.exists():
+        raise RuntimeError(NO_FIT_RESULT)
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f"{BAD_FIT_RESULT}\n\n({path.name}: {e})")
+    problems = fit_result_problems(result, fields)
+    if problems:
+        raise RuntimeError(f"{BAD_FIT_RESULT}\n\n({path.name}: {'; '.join(problems)})")
+    return result
+
+
+def _write_replacing(out: Path, text: str) -> None:
+    """Write text to {name}.new, then replace the file in one step. On failure
+    the staging file is removed and the earlier file, if any, is untouched."""
+    out = Path(out)
+    new = out.with_name(out.name + ".new")
+    try:
+        new.write_text(text, encoding="utf-8")
+        _replace(new, out)
+    except OSError:
+        _safe_unlink(new)
+        raise
+
+
+# ─────────────────────────────────────────────
+# Cover letter call (ADR-017 Decision 4)
+# ─────────────────────────────────────────────
+
+def _cover_letter_request(jd_text: str, resume_text: str, company: str, role: str,
+                          saved: dict) -> str:
+    notes = {k: saved.get(k) for k in COVER_LETTER_FIELDS}
+    return (
+        f"COMPANY: {company}\n"
+        f"ROLE: {role}\n\n"
+        f"RESUME:\n{resume_text}\n\n"
+        "FIT ANALYSIS NOTES (emphasis only; the RESUME above is the source for "
+        "every claim about the candidate):\n"
+        f"{json.dumps(notes, ensure_ascii=False)}\n\n"
+        f"JOB DESCRIPTION:\n{jd_text}"
+    )
+
+
+def _call_cover_letter_api(client, jd_text: str, resume_text: str, company: str, role: str,
+                           saved: dict, personal_context: str = "", *, model: str) -> dict:
+    """One call that returns {"cover_letter", "candidate_contact"}. Raises
+    before anything is written when the response has no letter text."""
+    system = COVER_LETTER_PROMPT
+    if personal_context:
+        system += "\n\n---\n\n# PERSONAL CONTEXT\n\n" + personal_context + "\n\n---"
+    message = _create_message(
+        client,
+        model=model,
+        max_tokens=MAX_TOKENS,
+        system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+        messages=[{"role": "user",
+                   "content": _cover_letter_request(jd_text, resume_text, company, role, saved)}],
+    )
+    raw = _response_text(message).strip()
+    raw = re.sub(r"^```json\s*", "", raw)
+    raw = re.sub(r"```$", "", raw.strip())
+    try:
+        letter = json.loads(raw.strip())
+    except json.JSONDecodeError as e:
+        raise RuntimeError(f"API returned invalid JSON: {e}\n\nFirst 500 chars:\n{raw[:500]}")
+    text = letter.get("cover_letter") if isinstance(letter, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        raise RuntimeError(
+            "The cover letter response had no letter text.\n\nNothing was written; "
+            "an earlier cover letter, if there is one, is unchanged. Run Write Cover "
+            "Letter again."
+        )
+    if not isinstance(letter.get("candidate_contact"), dict):
+        letter["candidate_contact"] = {}
+    return letter
 
 
 # ─────────────────────────────────────────────
@@ -456,8 +633,27 @@ def save_replacing(doc, out: Path) -> Path:
 # Document generators
 # ─────────────────────────────────────────────
 
+BEFORE_YOU_APPLY = (
+    "Review any tailored resume or cover letter generated later before submitting. "
+    "Do not send unreviewed AI output to a potential employer."
+)
+BEFORE_YOU_APPLY_RERUN = ("If you update your resume based on any gap items above, "
+                          "rerun this analysis before applying.")
+
+
 def generate_fit_summary(result: dict, company: str, role: str, folder_path: Path,
                          author: str = "") -> Path:
+    doc = build_fit_summary(result, company, role, author)
+    return save_replacing(doc, fit_summary_path(folder_path, company))
+
+
+def fit_summary_path(folder_path, company: str) -> Path:
+    return Path(folder_path) / f"FitAnalysis_{_sanitize(company)}.docx"
+
+
+def build_fit_summary(result: dict, company: str, role: str, author: str = ""):
+    """The fit summary document, built in memory. Nothing is written here, so a
+    result that cannot be rendered fails before any output is replaced."""
     doc = Document()
     clean_properties(doc, author)
     now_str = datetime.now().strftime("%B %d, %Y")
@@ -515,12 +711,9 @@ def generate_fit_summary(result: dict, company: str, role: str, folder_path: Pat
 
     doc.add_paragraph()
     _heading(doc, "⚠️ Before You Apply", 2)
-    _bullet(doc, "Cover letter — verify the contact header and signature name are accurate before sending.")
-    _bullet(doc, "Review all AI-generated content — read the cover letter and tailored resume carefully before submitting. Do not send unreviewed AI output to a potential employer.")
-    _bullet(doc, "If you update your resume based on any gap items above, rerun this analysis before applying.")
-
-    out = folder_path / f"FitAnalysis_{_sanitize(company)}.docx"
-    return save_replacing(doc, out)
+    _bullet(doc, BEFORE_YOU_APPLY)
+    _bullet(doc, BEFORE_YOU_APPLY_RERUN)
+    return doc
 
 
 def generate_cover_letter(result: dict, company: str, role: str, folder_path: Path,
@@ -1996,51 +2189,6 @@ def generate_tailored_resume(result: dict, company: str, role: str, folder_path:
             "message": " | ".join(notes + [msg])}
 
 
-def generate_interview_guide(result: dict, company: str, role: str, folder_path: Path,
-                             author: str = "") -> Path:
-    doc = Document()
-    clean_properties(doc, author)
-    now_str = datetime.now().strftime("%B %d, %Y")
-
-    title = doc.add_paragraph()
-    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = title.add_run(f"Interview Prep Guide — {company}")
-    run.bold = True
-    run.font.size = Pt(16)
-    run.font.color.rgb = RGBColor(0x1F, 0x7A, 0x8C)
-
-    sub = doc.add_paragraph()
-    sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    sub.add_run(f"{role}  ·  {now_str}")
-    doc.add_paragraph()
-
-    type_labels = {
-        "behavioral":  ("BEHAVIORAL",  RGBColor(0x1A, 0x6F, 0xA0)),
-        "technical":   ("TECHNICAL",   RGBColor(0x1F, 0x7A, 0x8C)),
-        "situational": ("SITUATIONAL", RGBColor(0x7A, 0x4A, 0x1A)),
-    }
-
-    for i, item in enumerate(result.get("interview_guide", []), 1):
-        q_type = item.get("type", "behavioral").lower()
-        label, color = type_labels.get(q_type, ("GENERAL", RGBColor(0x55, 0x55, 0x55)))
-
-        p = doc.add_paragraph()
-        tag = p.add_run(f"[{label}]  ")
-        tag.bold = True
-        tag.font.color.rgb = color
-        q_run = p.add_run(f"Q{i}: {item['question']}")
-        q_run.bold = True
-
-        strat_p = doc.add_paragraph()
-        strat_p.paragraph_format.left_indent = Inches(0.25)
-        strat_p.add_run("Strategy: ").bold = True
-        strat_p.add_run(item.get("strategy", ""))
-        doc.add_paragraph()
-
-    out = folder_path / f"InterviewGuide_{_sanitize(company)}_{_sanitize(role)}.docx"
-    return save_replacing(doc, out)
-
-
 # ─────────────────────────────────────────────
 # fit_analysis.md writer
 # ─────────────────────────────────────────────
@@ -2100,8 +2248,7 @@ _MD = """\
 
 ### ⚠️ Before You Apply
 
-- **Cover letter** — verify the contact header and signature name are accurate before sending.
-- **Review all AI-generated content** — read the cover letter and tailored resume carefully before submitting. Do not send unreviewed AI output to a potential employer.
+- **Review any tailored resume or cover letter generated later** before submitting. Do not send unreviewed AI output to a potential employer.
 - **If you update your resume** based on any gap items above, rerun this analysis before applying.
 """
 
@@ -2122,10 +2269,19 @@ def _top_strengths(result: dict) -> list[str]:
             if len(s) > 20][:3]
 
 
-def _apply_input_caps(jd_text: str, resume_text: str) -> tuple[str, str]:
+def _apply_input_caps(jd_text: str, resume_text: str,
+                      resume_file: str = "") -> tuple[str, str]:
     """Apply ADR-015 §9 caps (Amendment 3). Returns both texts unchanged.
-    Raises RuntimeError when either exceeds its cap; neither is truncated."""
+    Raises RuntimeError when either exceeds its cap; neither is truncated.
+    resume_file names a resume other than the master (ADR-017 Decision 4), so
+    the message names the file that was measured."""
     if len(resume_text) > RESUME_MAX_CHARS:
+        if resume_file:
+            raise InputLimitError(
+                f"{resume_file} is {len(resume_text):,} characters; the limit is "
+                f"{RESUME_MAX_CHARS:,}.\n\nThe resume is never truncated. Shorten "
+                f"{resume_file}, then run this again."
+            )
         raise InputLimitError(
             f"Master resume is {len(resume_text):,} characters; the limit is "
             f"{RESUME_MAX_CHARS:,}.\n\nThe resume is never truncated. Shorten the "
@@ -2148,6 +2304,15 @@ def _bl(items) -> str:
 def write_fit_analysis_md(folder_path: Path, company: str, role: str,
                            job_url, fit_threshold: float, result: dict,
                            *, model: str) -> Path:
+    content = fit_analysis_md_text(company, role, job_url, fit_threshold, result, model=model)
+    out = Path(folder_path) / "fit_analysis.md"
+    _write_replacing(out, content)
+    return out
+
+
+def fit_analysis_md_text(company: str, role: str, job_url, fit_threshold: float,
+                         result: dict, *, model: str) -> str:
+    """The text of fit_analysis.md. Nothing is written here."""
     top_gaps = [g["area"] for g in result.get("gaps", [])[:3]]
     top_strengths = _top_strengths(result)
 
@@ -2187,10 +2352,7 @@ def write_fit_analysis_md(folder_path: Path, company: str, role: str,
         score_justification=result.get("score_justification", ""),
         next_steps=_bl(result.get("next_steps", [])),
     )
-
-    out = folder_path / "fit_analysis.md"
-    out.write_text(content, encoding="utf-8")
-    return out
+    return content
 
 
 # ─────────────────────────────────────────────
@@ -2232,6 +2394,70 @@ def _error_message(e: Exception, model: str) -> str:
     return f"Unexpected error — {type(e).__name__}: {e}"
 
 
+# ─────────────────────────────────────────────
+# Shared checks. Every action runs these before the credential is retrieved,
+# so a run that cannot proceed never touches the vault (ADR-015 Amendment 3,
+# ADR-017 Decisions 3 and 4).
+# ─────────────────────────────────────────────
+
+def _opportunity_inputs(db_path: Path, job_search_root: str, folder_name: str, _p) -> dict:
+    """The opportunity, its folder and its job description text."""
+    folder_path = Path(job_search_root) / folder_name
+    opp = database.get_opportunity(db_path, folder_name)
+    if not opp:
+        raise RuntimeError(f"Opportunity '{folder_name}' not found.")
+
+    _p("Reading job description...", stage="read_inputs")
+    jd_file = find_jd_file(folder_path)
+    jd_text = extract_docx_text(jd_file) if jd_file.suffix == ".docx" \
+        else _read_text_file(jd_file)
+    if len(jd_text.strip()) < 100:
+        raise RuntimeError(
+            f"Job description appears empty ({len(jd_text.strip())} chars).\n\n"
+            f"Paste the full JD into {jd_file.name} and try again."
+        )
+    return {"folder_path": folder_path, "opp": opp, "company": opp["company_name"],
+            "role": opp["role_title"], "job_url": opp.get("job_url"), "jd_text": jd_text}
+
+
+def _master_resume_text(resume_path: str, _p) -> str:
+    _p("Reading master resume...", stage="read_inputs")
+    resume_file = Path(resume_path)
+    if not resume_file.exists():
+        raise RuntimeError(f"Resume not found:\n{resume_path}\n\nUpdate Settings → Resume Path.")
+    return extract_docx_text(resume_file) if resume_file.suffix == ".docx" \
+        else _read_text_file(resume_file)
+
+
+def _run_in_thread(work, on_error, model: str) -> threading.Thread:
+    """Run one action in a background thread; any failure reaches on_error as
+    the owner-facing message."""
+    def _worker():
+        try:
+            import anthropic  # noqa: F401
+        except ImportError:
+            on_error("anthropic library not installed.\n\nRun:  pip install anthropic")
+            return
+        try:
+            work()
+        except Exception as e:
+            on_error(_error_message(e, model))
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+    return t
+
+
+def _client():
+    import anthropic
+    resolved_key = vault.get_secret(vault.ANTHROPIC_KEY_ITEM, "desktop-jfa")
+    return anthropic.Anthropic(api_key=resolved_key)
+
+
+# ─────────────────────────────────────────────
+# Action 1: Run Fit Analysis (ADR-017 Decision 1)
+# ─────────────────────────────────────────────
+
 def run_fit_analysis(
     db_path: Path,
     job_search_root: str,
@@ -2243,9 +2469,9 @@ def run_fit_analysis(
     progress_cb=None,       # callback(step: str, detail: str)
     context_skill_path: str = "",  # path to personal SKILL.md; omit for neutral output
     model: str = "",               # ADR-016: jfa_model setting; blank means the default
-    resume_pool_path: str = "",    # ADR-015: approved resume pool folder; blank = master only
-    file_owner: str = "",          # prefix for the upload file names; blank = none
 ) -> threading.Thread:
+    """One call: the fit analysis. Writes _review/fit_result.json, fit_analysis.md
+    and the fit summary, then updates SQLite. No resume, cover letter or guide."""
 
     model = resolve_model(model)
 
@@ -2253,129 +2479,260 @@ def run_fit_analysis(
         if progress_cb:
             progress_cb(step, detail, stage)
 
-    def _worker():
+    def _work():
+        inp = _opportunity_inputs(db_path, job_search_root, folder_name, _p)
+        folder_path, opp = inp["folder_path"], inp["opp"]
+        company, role = inp["company"], inp["role"]
+        resume_text = _master_resume_text(resume_path, _p)
+
+        # ADR-015 Amendment 3: both input caps run before the credential is
+        # retrieved, so a run that cannot proceed never touches the vault.
+        jd_text, resume_text = _apply_input_caps(inp["jd_text"], resume_text)
+
+        client = _client()
+
+        # company and role passed explicitly so the model has authoritative
+        # values as named facts at the top of the user message.
+        _p("Running fit analysis...", "Fit analysis (single call)", stage="api_call")
+        personal_context = _load_context_skill(context_skill_path)
+        result = _call_api(client, jd_text, resume_text, company, role,
+                           personal_context=personal_context, model=model)
+        require_fit_fields(result)
+
+        recommendation = (
+            "APPLY" if result["fit_score"] >= 0.75 else
+            "HOLD" if result["fit_score"] >= 0.60 else "PASS"
+        )
+
+        # Everything is rendered in memory first, so a result that cannot be
+        # rendered fails here, before any output is replaced.
+        _p("Writing fit analysis files...", stage="fit_summary")
+        md_text = fit_analysis_md_text(company, role, inp["job_url"], fit_threshold,
+                                       result, model=model)
+        summary_doc = build_fit_summary(result, company, role, document_author(resume_path))
+        updates = {
+            "fit_score": result["fit_score"],
+            "fit_threshold": fit_threshold,
+            "recommendation": recommendation,
+            "top_strengths": str(_top_strengths(result)),
+            "top_gaps": str([g["area"] for g in result.get("gaps", [])[:3]]),
+            "jfa_completed": 1,
+        }
+        # Status moves to Analyzing only from a pre-analysis status; a JFA
+        # re-run never moves Applied/Pursuing/etc. backward.
+        if opp.get("status") in ("New", "Capturing"):
+            updates["status"] = "Analyzing"
+
+        # Write order (ADR-017 Decision 1): saved result, fit_analysis.md, fit
+        # summary, then SQLite last. `current` holds what this run has replaced.
+        result_path = fit_result_path(folder_path)
+        md_path = folder_path / "fit_analysis.md"
+        summary_path = fit_summary_path(folder_path, company)
+        database_label = "the score recorded in the database"
+        steps = [f"{TRACE_DIR}/{FIT_RESULT_NAME}", md_path.name, summary_path.name,
+                 database_label]
+        current, warnings, step = [], [], steps[0]
+        written_summary = None
         try:
-            import anthropic
-        except ImportError:
-            on_error("anthropic library not installed.\n\nRun:  pip install anthropic")
-            return
+            (folder_path / TRACE_DIR).mkdir(exist_ok=True)
+            write_fit_result(folder_path, result, model=model)
+            current.append(steps[0])
 
-        try:
-            folder_path = Path(job_search_root) / folder_name
-            opp = database.get_opportunity(db_path, folder_name)
-            if not opp:
-                on_error(f"Opportunity '{folder_name}' not found.")
-                return
+            step = steps[1]
+            _write_replacing(md_path, md_text)
+            current.append(steps[1])
 
-            company = opp["company_name"]
-            role = opp["role_title"]
-            job_url = opp.get("job_url")
+            step = steps[2]
+            try:
+                written_summary = save_replacing(summary_doc, summary_path)
+                current.append(steps[2])
+            except OutputNotReplaced as e:
+                # A summary open in Word is kept and named (ADR-015 Amendment 6
+                # E2a); the run goes on. Any other failure to save it stops the run.
+                if not isinstance(e.__cause__, PermissionError):
+                    raise
+                warnings.append(f"Fit summary: {e}")
 
-            _p("Reading job description...", stage="read_inputs")
-            jd_file = find_jd_file(folder_path)
-            jd_text = extract_docx_text(jd_file) if jd_file.suffix == ".docx" \
-                else _read_text_file(jd_file)
-
-            if len(jd_text.strip()) < 100:
-                on_error(
-                    f"Job description appears empty ({len(jd_text.strip())} chars).\n\n"
-                    f"Paste the full JD into {jd_file.name} and try again."
-                )
-                return
-
-            _p("Reading master resume...", stage="read_inputs")
-            resume_file = Path(resume_path)
-            if not resume_file.exists():
-                on_error(f"Resume not found:\n{resume_path}\n\nUpdate Settings → Resume Path.")
-                return
-            resume_text = extract_docx_text(resume_file) if resume_file.suffix == ".docx" \
-                else _read_text_file(resume_file)
-
-            # ADR-015 Amendment 3: both input caps run before the credential is
-            # retrieved, so a run that cannot proceed never touches the vault.
-            jd_text, resume_text = _apply_input_caps(jd_text, resume_text)
-
-            resolved_key = vault.get_secret(vault.ANTHROPIC_KEY_ITEM, "desktop-jfa")
-            client = anthropic.Anthropic(api_key=resolved_key)
-
-            # Single API call — all artifacts in one response.
-            # company and role passed explicitly so the model has authoritative
-            # values as named facts at the top of the user message.
-
-            _p("Running fit analysis...", "All agents (single call)", stage="api_call")
-            personal_context = _load_context_skill(context_skill_path)
-            result = _call_api(client, jd_text, resume_text, company, role,
-                               personal_context=personal_context, model=model)
-
-            recommendation = (
-                "APPLY" if result["fit_score"] >= 0.75 else
-                "HOLD" if result["fit_score"] >= 0.60 else "PASS"
-            )
-
-            _p("Writing fit_analysis.md...", stage="fit_summary")
-            md_path = write_fit_analysis_md(
-                folder_path, company, role, job_url, fit_threshold, result,
-                model=model,
-            )
-
-            warnings = []   # ADR-015 Amendment 6 E2a: shown in the finish dialog
-
-            def kept_if_locked(label, generate, *args):
-                try:
-                    return generate(*args)
-                except OutputNotReplaced as e:
-                    warnings.append(f"{label}: {e}")
-                    return None
-
-            _p("Generating fit summary...", stage="fit_summary")
-            author = document_author(resume_path)
-            fa_path = kept_if_locked("Fit summary", generate_fit_summary,
-                                     result, company, role, folder_path, author)
-
-            _p("Generating cover letter...", stage="cover_letter")
-            cl_path = kept_if_locked("Cover letter", generate_cover_letter,
-                                     result, company, role, folder_path, file_owner, author)
-
-            _p("Tailoring resume...", "Second call: select, check and publish", stage="resume")
-            tailoring = generate_tailored_resume(
-                result, company, role, folder_path, resume_path,
-                client=client, model=model, jd_text=jd_text,
-                personal_context=personal_context, resume_pool_path=resume_pool_path,
-                file_owner=file_owner,
-            )
-            _p("Tailored resume", tailoring["message"], stage="resume")
-
-            _p("Generating interview prep guide...", stage="interview_guide")
-            ip_path = kept_if_locked("Interview guide", generate_interview_guide,
-                                     result, company, role, folder_path, author)
-
-            # Update SQLite. Status moves to Analyzing only from a pre-analysis
-            # status; a JFA re-run never moves Applied/Pursuing/etc. backward.
-            updates = {
-                "fit_score": result["fit_score"],
-                "fit_threshold": fit_threshold,
-                "recommendation": recommendation,
-                "top_strengths": str(_top_strengths(result)),
-                "top_gaps": str([g["area"] for g in result.get("gaps", [])[:3]]),
-                "jfa_completed": 1,
-            }
-            if opp.get("status") in ("New", "Capturing"):
-                updates["status"] = "Analyzing"
+            step = steps[3]
             database.update_opportunity(db_path, folder_name, updates)
-
-            output_files = [p for p in (md_path, fa_path, cl_path, tailoring["resume"],
-                                        tailoring["trace"], ip_path) if p]
-            result["resume_tailoring"] = tailoring["message"]
-            if tailoring.get("warning"):
-                warnings.insert(0, f"Resume: {tailoring['message']}")
-            result["warnings"] = warnings
-            done = f"{result['fit_score']:.0%} — {recommendation} | Resume: {tailoring['message']}"
-            _p("Complete.", done, stage="complete")
-            on_success(result, output_files)
-
+            current.append(steps[3])
         except Exception as e:
-            on_error(_error_message(e, model))
+            raise RuntimeError(_partial_fit_message(step, e, steps, current, warnings)) from e
 
-    t = threading.Thread(target=_worker, daemon=True)
-    t.start()
-    return t
+        output_files = [p for p in (md_path, written_summary, result_path) if p]
+        result["warnings"] = warnings
+        _p("Complete.", f"{result['fit_score']:.0%} — {recommendation}", stage="complete")
+        on_success(result, output_files)
+
+    return _run_in_thread(_work, on_error, model)
+
+
+def _partial_fit_message(step: str, error: Exception, steps: list, current: list,
+                         warnings: list) -> str:
+    """What the owner is told when a fit run stops after the response was
+    accepted: which outputs are from this run and which are not."""
+    reason = f"{type(error).__name__}: {error}"
+    if not current:
+        return (f"Fit analysis did not finish: saving {step} failed ({reason}).\n\n"
+                "Nothing was replaced. Files and the recorded score from an earlier "
+                "run, if any, are unchanged. Run Fit Analysis again.")
+    stale = [s for s in steps if s not in current]
+    lines = [f"Fit analysis did not finish: saving {step} failed ({reason}).", "",
+             "Current, from this run: " + ", ".join(current) + ".",
+             "Not updated, still from an earlier run if one exists: " + ", ".join(stale) + "."]
+    lines += [w for w in warnings]
+    if step == steps[-1]:
+        lines += ["", "The files are current; the score recorded in the database is "
+                      "still from the earlier run. Run Fit Analysis again."]
+    else:
+        lines += ["", "Run Fit Analysis again."]
+    return "\n".join(lines)
+
+
+# ─────────────────────────────────────────────
+# Action 2: Tailor Resume (ADR-017 Decision 3)
+# ─────────────────────────────────────────────
+
+def run_resume_tailoring(
+    db_path: Path,
+    job_search_root: str,
+    folder_name: str,
+    resume_path: str,
+    on_success,             # callback(result: dict, output_files: list[Path])
+    on_error,               # callback(message: str)
+    progress_cb=None,       # callback(step: str, detail: str)
+    context_skill_path: str = "",
+    model: str = "",
+    resume_pool_path: str = "",    # ADR-015: approved resume pool folder; blank = master only
+    file_owner: str = "",          # prefix for the upload file name; blank = none
+) -> threading.Thread:
+    """One call: the ADR-015 tailoring, from the saved fit result. The
+    tailoring, checking and publication code is used unchanged; this reports
+    the outcome it returns."""
+
+    model = resolve_model(model)
+
+    def _p(step, detail="", stage=None):
+        if progress_cb:
+            progress_cb(step, detail, stage)
+
+    def _work():
+        inp = _opportunity_inputs(db_path, job_search_root, folder_name, _p)
+        folder_path = inp["folder_path"]
+        resume_text = _master_resume_text(resume_path, _p)
+        jd_text, _ = _apply_input_caps(inp["jd_text"], resume_text)
+        saved = load_fit_result(folder_path, TAILORING_FIELDS)
+
+        client = _client()
+
+        _p("Tailoring resume...", "Select, check and publish", stage="resume")
+        tailoring = generate_tailored_resume(
+            saved, inp["company"], inp["role"], folder_path, resume_path,
+            client=client, model=model, jd_text=jd_text,
+            personal_context=_load_context_skill(context_skill_path),
+            resume_pool_path=resume_pool_path, file_owner=file_owner,
+        )
+        _p("Tailored resume", tailoring["message"], stage="resume")
+
+        result = {"message": f"Resume: {tailoring['message']}",
+                  "state": tailoring["state"], "outcome": tailoring["outcome"],
+                  "warnings": ([f"Resume: {tailoring['message']}"]
+                               if tailoring.get("warning") else [])}
+        output_files = [p for p in (tailoring["resume"], tailoring["trace"]) if p]
+        _p("Complete.", result["message"], stage="complete")
+        on_success(result, output_files)
+
+    return _run_in_thread(_work, on_error, model)
+
+
+# ─────────────────────────────────────────────
+# Action 3: Write Cover Letter (ADR-017 Decision 4)
+# ─────────────────────────────────────────────
+
+MASTER_FALLBACK = ("Cover letter written from the master resume. "
+                   "No tailored resume was found in this folder.")
+
+
+def _letter_resume(folder_path: Path, company: str, file_owner: str, resume_path: str,
+                   _p) -> tuple[str, str]:
+    """The resume the letter is written from: (text, file name). The upload-named
+    resume in the folder when it exists, with the owner's Word edits; the master
+    only when there is none. A folder resume that cannot be read stops the action
+    and is named; the master is never used in its place. File name is "" for the master."""
+    name = upload_file_name("resume", company, file_owner)
+    path = Path(folder_path) / name
+    if not path.exists():
+        return _master_resume_text(resume_path, _p), ""
+    _p("Reading the resume in this folder...", name, stage="read_inputs")
+    try:
+        text = extract_docx_text(path)
+    except Exception as e:
+        raise RuntimeError(
+            f"{name} is in this folder but could not be read ({type(e).__name__}: {e}).\n\n"
+            "The master resume was not used in its place. Close the file if it is "
+            "open, or repair or remove it, then run Write Cover Letter again."
+        )
+    if not text.strip():
+        raise RuntimeError(
+            f"{name} is in this folder but has no readable text.\n\n"
+            "The master resume was not used in its place. Repair or remove the "
+            "file, then run Write Cover Letter again."
+        )
+    return text, name
+
+
+def run_cover_letter(
+    db_path: Path,
+    job_search_root: str,
+    folder_name: str,
+    resume_path: str,
+    on_success,             # callback(result: dict, output_files: list[Path])
+    on_error,               # callback(message: str)
+    progress_cb=None,       # callback(step: str, detail: str)
+    context_skill_path: str = "",
+    model: str = "",
+    file_owner: str = "",          # prefix for the upload file names; blank = none
+) -> threading.Thread:
+    """One call: the cover letter, written from the resume in the folder and the
+    saved fit result. A failed call writes nothing and leaves an earlier letter."""
+
+    model = resolve_model(model)
+
+    def _p(step, detail="", stage=None):
+        if progress_cb:
+            progress_cb(step, detail, stage)
+
+    def _work():
+        inp = _opportunity_inputs(db_path, job_search_root, folder_name, _p)
+        folder_path, company, role = inp["folder_path"], inp["company"], inp["role"]
+        resume_text, resume_file = _letter_resume(folder_path, company, file_owner,
+                                                  resume_path, _p)
+        jd_text, resume_text = _apply_input_caps(inp["jd_text"], resume_text, resume_file)
+        saved = load_fit_result(folder_path, COVER_LETTER_FIELDS)
+
+        client = _client()
+
+        _p("Writing cover letter...", "One model call", stage="cover_letter_call")
+        letter = _call_cover_letter_api(
+            client, jd_text, resume_text, company, role, saved,
+            personal_context=_load_context_skill(context_skill_path), model=model)
+
+        _p("Generating cover letter document...", stage="cover_letter")
+        basis = (f"Cover letter written from {resume_file}." if resume_file
+                 else MASTER_FALLBACK)
+        warnings, output_files = [], []
+        try:
+            output_files.append(generate_cover_letter(
+                letter, company, role, folder_path, file_owner,
+                document_author(resume_path)))
+            message = basis
+        except OutputNotReplaced as e:   # ADR-015 Amendment 6 E2a
+            warnings.append(f"Cover letter: {e}")
+            message = "The cover letter was not replaced."
+
+        result = {"message": message, "resume_used": resume_file or "master resume",
+                  "warnings": warnings}
+        _p("Complete.", message, stage="complete")
+        on_success(result, output_files)
+
+    return _run_in_thread(_work, on_error, model)
