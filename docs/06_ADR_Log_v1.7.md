@@ -1,7 +1,7 @@
 # PipelinePilot — Architecture Decision Records (ADRs)
 
-**Version:** 1.6
-**Date:** October 30, 2026
+**Version:** 1.7
+**Date:** December 2, 2026
 **Author:** Jonathan Openshaw
 **Standard:** Michael Nygard ADR Format
 **Status:** Approved
@@ -18,6 +18,7 @@
 - **v1.6, amended** (November 1, 2026) — ADR-015 Amendment 4 D1 (Competency Terms Are Whole Master Phrases); Amendment 2 implementation-review fixes recorded in the ADR-015 Implementation Notes
 - **v1.6, amended** (November 4, 2026) — ADR-015 Amendment 5 (Short Upload File Names), accepted and implemented
 - **v1.6, amended** (November 11, 2026) — ADR-015 Amendment 6 (Clean Upload Files and Simple Publication), accepted and implemented
+- **v1.7** (December 2, 2026) — ADR-017 (On-Demand Resume and Cover Letter; Interview Guide Removed)
 
 ---
 
@@ -1127,3 +1128,112 @@ Implemented October 30–31, 2026: `3f530f0` (setting, default `claude-opus-5-5`
 
 - **Requests are streamed.** The Anthropic SDK refuses a non-streaming request whose `max_tokens` could run past ten minutes, which the 32,000-token ceiling in Decision 5 can. Both calls stream and assemble the final message; text is still taken by block type and `stop_reason` handling is unchanged.
 - **Documentation:** Data Dictionary v1.3 (§7 `jfa_model`), README and CHANGELOG describe the implemented behavior. The agent CMDB row (Decision 6) lives in the owner's private repo.
+
+---
+
+## ADR-017: On-Demand Resume and Cover Letter; Interview Guide Removed
+
+**Date:** December 2, 2026
+**Status:** Accepted (Jonathan Openshaw, December 2, 2026). Review gate: round 1, Gee (OpenAI), Grok (xAI) and Lexi on Gemini 4 Neon (Google) all APPROVE_WITH_CHANGES; confirmation of revision 2, Grok CONFIRM, Gee and Lexi OBJECT on Decision 1; confirmation of revision 3, Gee CONFIRM and Lexi CONFIRM. Mini was not available. Implemented December 2, 2026 on branch `adr-017-on-demand-steps`; code review pending; see Implementation Notes.
+**Amends:** none. ADR-015 (tailoring, checks, publication) and ADR-016 (model setting, response handling) apply unchanged to the calls described here.
+
+### Context
+
+1. **One button runs everything.** "Run Fit Analysis" starts `run_fit_analysis()`, which makes two model calls. Call 1 returns the fit analysis, a cover letter and an interview guide in one JSON response. Call 2 tailors the resume (ADR-015). The run then writes five files. A full run takes about four minutes by the owner's observation; the app records no stage timings.
+2. **The owner decides in stages.** He uses the score and the fit analysis document to decide whether a role deserves more time and tokens. Only after deciding to apply does he review the tailored resume and fill in the application form. Only if the form accepts a cover letter does he want one. An interview guide is needed only when an employer asks for an interview.
+3. **Most of the run is wasted on roles he passes on.** The tailoring call, the cover letter and the interview guide are produced for every role, including those he declines after reading the fit analysis.
+4. **Cover letters are needed for fewer than half his applications** (owner's estimate, December 2026).
+5. **The interview guide from this run is not used.** When contacted for an interview, the owner runs a dedicated chat session that researches the company and builds the guide. The guide produced here is 8 to 10 questions drawn from the JD and resume with no company research.
+6. **The cover letter is written before the resume is tailored.** Call 1 writes the letter from the master resume; call 2 then tailors the resume. The owner's rule is the reverse: tailor the resume first, then write a letter that supports the resume's claims.
+7. **Call 1 returns a field nothing reads.** `resume_highlights` (five bullets) appears in the response schema (`fit_analysis_engine.py` line 251) and nowhere else in the code.
+8. **The tailoring call needs little from call 1.** `_tailoring_request()` uses only `alignment` and `gaps` from the analysis result (line 1877), defaulting each to an empty list when absent. The result is held in memory and is not saved in a form code can read back; `fit_analysis.md` holds it as formatted markdown.
+9. **The application checklist is no longer used.** The opportunity window and the Application Queue carry three checkboxes (`jfa_completed`, `cl_reviewed`, `resume_reviewed`) and a "Mark Applied" button whose color depends on them (`pipelinepilot.py` lines 1754 to 1758). The owner has stopped using all four; his process moved on and they were never removed.
+10. **The progress dialog draws its cards from one list,** `ANALYSIS_STAGES`, and its title, completion text, failure text and close warning all say "analysis". Its success view assumes a fit score is present.
+11. **The checks that protect a run live in the wrapper.** `run_fit_analysis()` confirms the opportunity, finds the JD, rejects a JD under 100 characters, confirms the master resume exists and applies the ADR-015 input caps, all before the credential is retrieved (lines 2264 to 2296). `generate_tailored_resume()` does none of these. It does create `_review/` and handle model-not-found by publishing a master copy.
+12. **`find_jd_file()` skips generated documents by name,** including any file with "interview" or "interviewguide" in its name (line 288), so a generated file is never read as the job description.
+
+### Decision
+
+1. **"Run Fit Analysis" produces the fit analysis only.**
+   - *Call.* Call 1's prompt and response schema keep `role_summary`, `fit_score`, `score_justification`, `alignment`, `gaps`, `advocate_case`, `auditor_case` and `next_steps`. The cover letter instructions, the voice bans, the interview guide instructions, `cover_letter`, `candidate_contact`, `interview_guide` and `resume_highlights` are removed from call 1. The run makes no tailoring call.
+   - *Validation before any write.* After the response parses, the result is checked before anything is replaced: `fit_score` is a number; `role_summary`, `score_justification`, `advocate_case` and `auditor_case` are strings; `alignment` and `gaps` are lists (empty lists are valid). These are the fields the fit files and the later actions read. If any check fails, the run is reported as failed, the message names the missing or wrong fields, and no file or database row is changed. A saved result from an earlier run stays as it was.
+   - *Write order.* After validation: (a) create `_review/` if it is absent; (b) write `_review/fit_result.json` to a `.new` file and replace the final file in one step; (c) write `fit_analysis.md` the same way; (d) save `FitAnalysis_{Company}.docx` through the existing `save_replacing()`; (e) update SQLite last (score, threshold, recommendation, strengths, gaps, `jfa_completed`, and the existing status rule).
+   - *Completion and partial output.* The run is complete when (e) succeeds. A failure at (b) leaves every output on the earlier run. A failure at (c), a failure at (d) other than a file open in Word, or a failure at (e) is reported as a failed run whose message lists which outputs are current and which are still from the earlier run. For a failure at (e) the message says the files are current and the score recorded in the database is still from the earlier run, and tells the owner to run Fit Analysis again. A fit summary open in Word is kept and reported by file name as a warning, as today (ADR-015 Amendment 6); the run still completes.
+   - The run writes no resume, trace, cover letter or guide.
+2. **The fit result is saved for later actions.** `_review/fit_result.json` holds the parsed call 1 result with the model ID and run date added. `_review` is the existing ADR-015 subfolder that keeps non-upload files away from the resume in a file picker.
+   - *Required content.* A JSON object with `alignment` (list), `gaps` (list) and `advocate_case` (string). Empty lists are valid. Other keys are ignored by readers. There is no version field.
+   - *Reading.* A later action that needs the file checks, before vault access, any model call or any staged output: the file exists; it parses; it is an object; the keys that action uses are present with the right types (`alignment` and `gaps` for tailoring; those plus `advocate_case` for the letter). A missing file stops the action with "Run Fit Analysis first. This opportunity has no saved fit result." Any other failure stops it with "The saved fit result for this opportunity is damaged or incomplete. Run Fit Analysis again."
+3. **"Tailor Resume" is its own action.** A new entry point, `run_resume_tailoring()`:
+   - *Checks before the vault,* the same ones the full run applies today: the opportunity exists; the JD file is found; the JD is at least 100 characters; the master resume exists; the ADR-015 input caps pass; the saved fit result is valid (Decision 2).
+   - *Call.* It then calls `generate_tailored_resume()` exactly as the full run does today, passing the saved `alignment` and `gaps`. Nothing inside the ADR-015 tailoring, checking or publication code changes.
+   - *Outcome.* The action reports what `generate_tailored_resume()` returns: its state, publication outcome, message and warning flag. That includes a `master-copy` publication when the model is not found (ADR-016 Decision 4) and a kept previous resume when publication fails (ADR-015 §5.1).
+4. **"Write Cover Letter" is its own action, and it reads the resume in the folder.** A new entry point, `run_cover_letter()`, makes one model call and writes `{owner}_coverletter_{Company}.docx` through the existing `generate_cover_letter()`.
+   - *Resume basis.* If the upload-named resume (`upload_file_name("resume", company, file_owner)`) exists in the folder, its text is the resume the letter is written from, including any edits the owner made in Word. If that file exists but cannot be read, the action stops and names the file; it does not fall back. Only when the file does not exist is the master resume used, and the finish message then says: "Cover letter written from the master resume. No tailored resume was found in this folder."
+   - *Checks before the vault.* The opportunity exists; the JD file is found and is at least 100 characters; the selected resume is readable; the input caps pass for the JD and the selected resume; the saved fit result is valid. The cap message names the file that was measured instead of always saying "Master resume".
+   - *Prompt.* The cover letter instructions, the five voice bans, the job title rule, the self-check and the `candidate_contact` extraction move from call 1's prompt to this prompt without rewording. One rule is added: "The RESUME in this request is the only source for the candidate's experience, accomplishments, numbers and tools. The fit analysis notes show where to place emphasis. If they mention something the resume does not contain, leave it out. The personal context governs voice and contact details and does not add accomplishments the resume lacks." The personal context skill is appended as it is today. The response is JSON with `cover_letter` and `candidate_contact`.
+   - *Analysis basis.* `alignment`, `gaps` and `advocate_case` from the saved fit result are included as the fit analysis notes.
+   - *Errors.* ADR-016 response handling applies. A failed call writes nothing, leaves any earlier letter in place and reports the error; model-not-found gives the model-setting message. A letter open in Word is kept and reported by file name, as today.
+5. **PipelinePilot no longer generates or offers an interview guide.** The prompt text, the `interview_guide` field, `generate_interview_guide()`, its stage card and its tests are deleted. Interview guides are built in chat sessions. `InterviewGuide_*.docx` files already in opportunity folders are left alone, and `find_jd_file()` keeps "interview" and "interviewguide" in its skip list so an old guide is never read as a job description.
+6. **Three buttons replace one.** The fit section of the opportunity window shows "Run Fit Analysis", "Tailor Resume" and "Write Cover Letter". Each opens the existing progress dialog with its own stage list:
+   - Fit analysis: Read Inputs, AI Analysis, Fit Summary.
+   - Tailor resume: Read Inputs, Tailored Resume.
+   - Cover letter: Read Inputs, Cover Letter Call, Cover Letter Document.
+   The dialog's title, completion text, failure text and close warning name the action that is running. The success view shows the score and recommendation only for the fit analysis; the other two show the files written and the action's message. Warnings are shown for all three actions, including when no file was written. The `ConsistencyWindow` "resume_pair" text changes from "re-running the analysis regenerates the resume" to "use Tailor Resume to regenerate the resume".
+7. **The application checklist is not touched.** The checkboxes, the "Mark Applied" button and its highlight rule stay exactly as they are. The fit analysis run still sets `jfa_completed`, as today. Retiring the unused checklist is a separate cleanup with its own change, so this one stays limited to the run split.
+8. **The "Before You Apply" notes change.** In `FitAnalysis_{Company}.docx` and `fit_analysis.md`, the two lines about reviewing the cover letter and tailored resume are replaced by one line: review any tailored resume or cover letter generated later before submitting.
+
+### Alternatives Considered
+
+- **Keep one run with checkboxes for which outputs to produce.** Rejected: the owner makes each decision at a different time, sometimes days apart. Checkboxes on one run would still need the saved fit result to run a later step, so they add a selection screen without removing anything.
+- **Leave the tailoring call in the default run and move only the cover letter and guide.** Rejected: the tailoring call is a full second model call made for every role, including those the owner passes on. It is the largest avoidable cost.
+- **Read `alignment` and `gaps` back from `fit_analysis.md`.** Rejected: that file is formatted for reading. Parsing markdown bullets back into structured data would break on small wording changes.
+- **Re-run the fit analysis inside each later action.** Rejected: it repeats a model call and could give the resume or letter a different analysis from the one the owner read.
+- **Keep the interview guide behind a fourth button.** Rejected by the owner: his interview preparation runs in chat with company research, and an unused path in the app is the kind of leftover his own rule says to delete.
+- **Require a tailored resume before a cover letter can be written.** Rejected: the owner may apply with the master resume. The letter falls back to the master and says so.
+- **Fall back to the master when the folder resume cannot be read.** Rejected: the letter would then be written from a different resume than the one the owner will submit, without his knowing.
+- **A version number in `fit_result.json`.** Rejected: readers validate the keys they need. A version field with a single version adds a rule nothing uses.
+- **Track which analysis each resume and letter was built from.** Rejected: re-running a later action after a JD or resume change is the owner's decision. No artifact-version record is needed for a single-user tool.
+- **Adjust or retire the application checklist in this change.** Deferred: the owner no longer uses it, so changing its rules has no value, and removing it is unrelated to the run split. One logical change per change set.
+- **Add a culture section to the fit analysis.** Declined by the owner for this change.
+
+### Consequences
+
+- `fit_analysis_engine.py`: call 1 prompt and schema trimmed; `run_fit_analysis()` follows the Decision 1 write order and ends after the database update; `fit_result.json` writer and validating reader; new `run_resume_tailoring()` and `run_cover_letter()` entry points with the same threading, callback and error conventions as `run_fit_analysis()`; shared pre-vault checks; new cover letter prompt and call; the input cap message takes the name of the file measured; `generate_interview_guide()` removed; `ANALYSIS_STAGES` replaced by three stage lists; header comment updated. `generate_tailored_resume()`, `tailor_resume()`, the validators, the renderer, `publish_resume()` and `find_jd_file()` are not edited.
+- `pipelinepilot.py`: two new buttons; `AnalysisProgressDialog` takes the action to run and words its title and messages for it; success view and warnings per Decision 6; `ConsistencyWindow` "resume_pair" text. No checklist code changes.
+- **Calls per role.** A pass uses one model call. An application with a tailored resume uses two. Adding a cover letter makes three. Today every role uses two calls and call 1 also writes the letter and guide. Cost depends on tokens and caching, so the saving comes from roles the owner passes on and from the shorter call 1.
+- **Later actions do not share the prompt cache.** The system prompt with the personal context skill is cached for about five minutes. A resume or letter requested after that pays full input price for it; accepted.
+- **A new fit run leaves an earlier resume and letter in place.** Re-running the fit analysis replaces only the fit files and the saved result. A resume the owner edited in Word is no longer overwritten by a new fit run.
+- **Later actions use the last saved analysis with the JD and resume as they are at that moment.** Running the fit analysis again after a material JD change, or writing the letter again after resume edits, is the owner's decision.
+- **Opportunities analyzed before this change have no `fit_result.json`.** Tailoring a resume or writing a letter for one of them needs one fit analysis run first.
+- **`jfa_completed` now means the fit analysis ran.** It no longer implies a resume or letter exists.
+- **The cover letter follows the resume.** A letter is written from the resume the owner will submit, which matches his stated order of work. Letters may read differently from those written before this change; accepted.
+- Tests (fake client, no network):
+  - Fit run: exactly one call; writes only the two fit files and `fit_result.json`; creates `_review/`; the trimmed schema parses; a response missing a required field, run against a folder that already holds a valid saved result, fails and leaves that result, the fit files and the database unchanged; a failed staged write gives a failed run, no database update and a message naming the files; a failed database update after successful file writes gives the files-current, score-from-earlier-run message; a locked fit summary is kept and named.
+  - Saved result: missing file; unparseable file; `{}`; wrong types; empty lists accepted; extra keys ignored. Each failure stops before vault access.
+  - Tailor resume: the pre-vault checks (short JD, missing master, over-cap input) stop before the vault; saved alignment and gaps reach the tailoring call; model-not-found reports the `master-copy` outcome.
+  - Cover letter: folder resume used when present; master used when absent, with the fallback message; unreadable folder resume stops and names the file; an achievement present in `advocate_case` but removed from the resume text does not get past the precedence rule in the request the call receives; over-cap folder resume names that file; a failed call leaves the earlier letter; a letter open in Word is kept and named.
+  - Removal: no code path refers to generating an interview guide; `find_jd_file()` still skips a legacy guide.
+  - Existing tests: the integration tests in `test_fit_engine.py` and `test_resume_publish.py` that drive `run_fit_analysis()` end to end or call `generate_interview_guide()` are updated for the split and the removal. The ADR-015 unit tests and the ADR-016 tests pass unchanged.
+- Docs in the same change set: ADR log v1.7; Data Dictionary (opportunity folder files, `jfa_completed`); README (the "six agents" description, the output list, the locked-output paragraph near line 217, and any passage that describes an interview guide as PipelinePilot output; the companion-skill section describing the public chat skill is left as is); CHANGELOG.
+- Delivery: built on a branch and delivered to the owner as a patch, so the working copy he runs daily stays on `main` until he applies it. Verified after three later runs of each action with no recurrence of a defect, per the owner's standing rule.
+
+### Out of scope
+
+- The public `job-fit-analyst` chat skill. Whether its default run should also drop the cover letter and guide is a separate decision in a separate repo.
+- Stage timing logs.
+- Retiring the unused application checklist (the three checkboxes and "Mark Applied"). Follow-up cleanup.
+
+### Implementation Notes
+
+Implemented December 2, 2026 against `main` at `7961550`. The decision was built as written, with these points a reader of the code should know:
+
+- **Where the response is checked.** `_call_api()` keeps its signature and still returns the parsed result, so the ADR-016 tests run unchanged. The Decision 1 check is `require_fit_fields()`, called by `run_fit_analysis()` immediately after `_call_api()` and before any write. `_call_api()` no longer defaults a missing `fit_score` to 0.5; a missing or non-numeric score is left as it is so the check reports it.
+- **Rendering happens before any write.** The text of `fit_analysis.md` and the fit summary document are built in memory before step (a). A result that passes the type checks but cannot be rendered (for example an alignment item without `area` and `detail`) therefore fails with nothing replaced. This goes one step beyond the decision and does not change it.
+- **Locked versus failed fit summary.** `save_replacing()` raises `OutputNotReplaced` for every `OSError`. The fit run treats it as "open in Word" (warning, run completes) only when the cause is a `PermissionError`; any other cause stops the run with the partial-output message.
+- **Entry points.** `run_fit_analysis()` no longer takes `resume_pool_path` or `file_owner`. `run_resume_tailoring()` and `run_cover_letter()` share `_opportunity_inputs()`, `_master_resume_text()`, `_client()` and `_run_in_thread()` with it. `load_fit_result()` takes the field set the calling action reads (`TAILORING_FIELDS` or `COVER_LETTER_FIELDS`).
+- **Files listed after a fit run.** The finish view lists `fit_analysis.md`, the fit summary and `fit_result.json`.
+- **Cover letter request.** One user message: company and role, the resume, the saved notes under a heading that calls them emphasis only, then the JD. The source rule is the constant `COVER_LETTER_SOURCE_RULE`, placed at the top of `COVER_LETTER_PROMPT`.
+- **Button placement.** The three buttons sit on their own row under the "Fit Analysis" heading, right-aligned in the order Run Fit Analysis, Tailor Resume, Write Cover Letter. Three buttons do not fit beside the heading in the 760-pixel detail window.
+- **Not covered by automated tests.** The window changes in `pipelinepilot.py` (buttons, per-action dialog wording, success view) were compiled and read but not run: the build environment has no Tk. They need the owner's manual check on Windows before this is counted as verified.
+- **Tests.** `test_on_demand_actions.py` (54 tests) covers the Consequences list. Six integration tests in `test_fit_engine.py` and one in `test_resume_publish.py` were rewritten for the split. Suite: 466 passed (412 before the change).
+- **Documentation:** Data Dictionary v1.4 amended (`_review/fit_result.json`, `jfa_completed`), README and CHANGELOG describe the implemented behavior.

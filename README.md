@@ -84,7 +84,7 @@ Filesystem-first ensures the system remains durable, inspectable, and recoverabl
 - **Idempotent recovery.** `pipelinepilot rebuild-index` reconstructs the entire SQLite database from the filesystem. Run it once or ten times -- same result.
 - **AI as capture interface.** Quick-fit triage happens conversationally through AI agents, with structured entries written to OpenBrain and imported into PipelinePilot. No manual form entry required.
 
-The Architecture Decision Records document every significant choice, including what was rejected and why. See [`docs/06_ADR_Log_v1.6.md`](docs/06_ADR_Log_v1.6.md).
+The Architecture Decision Records document every significant choice, including what was rejected and why. See [`docs/06_ADR_Log_v1.7.md`](docs/06_ADR_Log_v1.7.md).
 
 ---
 
@@ -182,20 +182,27 @@ The schema is the contract between the quick-fit skill and PipelinePilot's impor
 Quick-fit is the 30-second upstream screen. Job Fit Analyst is the full deep dive. They are complementary, not competing:
 
 - **Quick-fit** answers: "Is this worth my time?" Runs in seconds. One OB write. Done.
-- **Job Fit Analyst** answers: "How exactly do I position myself for this role?" Runs six agents. Produces cover letter, optimized resume, and interview guide.
+- **Job Fit Analyst** answers: "How exactly do I position myself for this role?" In PipelinePilot it is three steps you start yourself (ADR-017): **Run Fit Analysis** for the score and the Advocate/Auditor analysis, then **Tailor Resume** and **Write Cover Letter** only for the roles you decide to apply to.
 
-A typical workflow: quick-fit 10 roles in a morning scan, pursue 2-3, run Job Fit Analyst on the ones worth the full treatment.
+A typical workflow: quick-fit 10 roles in a morning scan, run the fit analysis on 2-3, then tailor a resume (and write a cover letter where the form takes one) for the ones you apply to.
 
 ---
 
 ## Job Fit Analyst Integration
 
-PipelinePilot integrates with the [Job Fit Analyst](https://github.com/jropenshaw1/job-fit-analyst) Claude skill -- a separate six-agent system that produces four artifacts per analysis run, all saved directly to the role's folder:
+PipelinePilot integrates with the [Job Fit Analyst](https://github.com/jropenshaw1/job-fit-analyst) Claude skill. In the desktop app the work is done by `fit_analysis_engine.py` and is split into three actions on the opportunity window, each started by you and each with its own status screen (ADR-017):
 
-- `fit_analysis.docx` -- full Advocate/Auditor narrative for human review
-- `fit_analysis.md` -- YAML front-matter metadata for PipelinePilot indexing
-- `owner_resume_Company.docx` -- tailored resume optimized for the specific role, with its review trace in `_review/` (see below)
-- `owner_coverletter_Company.docx` -- tailored cover letter
+| Button | Model calls | Writes to the role's folder |
+|---|---|---|
+| **Run Fit Analysis** | 1 | `fit_analysis.md` (YAML front-matter for indexing), `FitAnalysis_Company.docx` (Advocate/Auditor narrative), `_review/fit_result.json` (the saved result the next two actions read) |
+| **Tailor Resume** | 1 | `owner_resume_Company.docx`, with its review trace in `_review/` (see below) |
+| **Write Cover Letter** | 1 | `owner_coverletter_Company.docx` |
+
+- **A pass costs one call.** Run the fit analysis on every role; tailor a resume only when you decide to apply; write a letter only when the application takes one.
+- **The later actions need a saved fit result.** A role with no `_review/fit_result.json` (including every role analyzed before ADR-017) asks you to run the fit analysis first. A saved result that is damaged or incomplete is reported before any call is made.
+- **The cover letter follows the resume.** It is written from the resume in the folder, including edits you made in Word, and that resume is the only source for claims about your experience. With no tailored resume in the folder it uses the master and says so. A resume in the folder that cannot be read stops the action and is named; the master is not used in its place.
+- **A new fit run leaves an earlier resume and letter in place.** It replaces only the fit files and the saved result. If a fit run stops partway, the message lists which outputs are current and which are from the earlier run.
+- **No interview guide.** PipelinePilot no longer generates one; build it in a chat session when an employer asks for an interview. Guides already in a folder are left alone.
 
 The resume and cover letter use short names because some ATS upload forms reject long file names. `owner` is the **File Name Owner** setting (`file_owner`, stored only in your local `pipelinepilot.config`; for example `smith` gives `smith_resume_Acme.docx`), lower-cased and cut to 12 characters (`OWNER_NAME_CAP`); left blank, the names are `resume_Company.docx` and `coverletter_Company.docx`. The company part is cut to 20 characters (`COMPANY_NAME_CAP`), so no name is longer than 50 characters. Folders analyzed before this change keep `Resume_Company_Role.docx` and `CoverLetter_Company_Role.docx`.
 
@@ -205,7 +212,7 @@ The two systems are cleanly separated. **Job Fit Analyst owns AI reasoning. Pipe
 
 ### Resume Tailoring and the Review Trace
 
-A JFA run tailors the resume in a second model call (ADR-015). The model is told to select, order and lightly reword material from the master resume or an optional resume pool. Python then checks every published line and replaces or drops any line that fails, so the rules below are enforced in code, not only requested in the prompt. The checks are narrower than "no new facts": what they cover, and what they do not, is stated next. Read it before relying on a tailored resume.
+**Tailor Resume** makes one model call (ADR-015; its own action since ADR-017). The model is told to select, order and lightly reword material from the master resume or an optional resume pool. Python then checks every published line and replaces or drops any line that fails, so the rules below are enforced in code, not only requested in the prompt. The checks are narrower than "no new facts": what they cover, and what they do not, is stated next. Read it before relying on a tailored resume.
 
 #### What the checks guarantee
 
@@ -214,13 +221,13 @@ A JFA run tailors the resume in a second model call (ADR-015). The model is told
 #### How a run works
 
 - **Master and pool.** The master `.docx` (the `.docx` beside the configured resume path) is the source and the template; output keeps its formatting. The optional **Resume Pool Folder** setting (`resume_pool_path`) points to pool items (`*.md`) and a `role_map.yaml` that binds them to master roles. The loader reads each item's `polished_resume_item` and skips it only when it is empty or a placeholder starting with `(`; it has no approval status, so put only items you would stand behind in that folder. Left blank, tailoring uses the master alone. Any problem loading either fails closed: the run publishes an unchanged master copy.
-- **Review trace.** Each run writes `_review/TRACE_DO-NOT-UPLOAD-owner_resume_Company.md` in the opportunity folder (named for the resume it traces, and the startup check pairs them by that name; a trace from before the short names has an underscore after `UPLOAD`, `TRACE_DO-NOT-UPLOAD_Company_Role.md`, and pairs with `Resume_Company_Role.docx`), listing every reworded line beside its source and every change the checks made. It sits in a subfolder with that name so it cannot be uploaded in place of the resume. The run's `run_id` is recorded in the trace only. The resume is put in place first, then the trace; if the resume cannot be replaced (for example it is open in Word), nothing changes, and if the trace cannot be written, the earlier trace is removed. Either way the finish dialog shows a warning instead of an all-green result. The fit summary, cover letter and interview guide are replaced the same way: one left open in Word is kept, named in a warning, and the run finishes. The startup check reports only a trace whose resume is missing, so editing the resume or cover letter in Word never raises a report (ADR-015 Amendment 6). Reworded lines are listed largest growth first, each with its signed growth in characters and percent against a baseline: its longest cited source (bullets), the master paragraph (headline, subtitle, summary paragraph) or the master line (competency lines). "New" means there is no baseline.
+- **Review trace.** Each run writes `_review/TRACE_DO-NOT-UPLOAD-owner_resume_Company.md` in the opportunity folder (named for the resume it traces, and the startup check pairs them by that name; a trace from before the short names has an underscore after `UPLOAD`, `TRACE_DO-NOT-UPLOAD_Company_Role.md`, and pairs with `Resume_Company_Role.docx`), listing every reworded line beside its source and every change the checks made. It sits in a subfolder with that name so it cannot be uploaded in place of the resume. The run's `run_id` is recorded in the trace only. The resume is put in place first, then the trace; if the resume cannot be replaced (for example it is open in Word), nothing changes, and if the trace cannot be written, the earlier trace is removed. Either way the finish dialog shows a warning instead of an all-green result. The fit summary and cover letter are replaced the same way: one left open in Word is kept, named in a warning, and the run finishes. The startup check reports only a trace whose resume is missing, so editing the resume or cover letter in Word never raises a report (ADR-015 Amendment 6). Reworded lines are listed largest growth first, each with its signed growth in characters and percent against a baseline: its longest cited source (bullets), the master paragraph (headline, subtitle, summary paragraph) or the master line (competency lines). "New" means there is no baseline.
 - **Run state.** `tailored` (nothing changed by the checks), `partial` (some lines reverted, replaced or dropped) or `master-copy` (tailoring failed; the master was published). The state appears in the progress message and the trace header.
 - **Document properties.** Every generated `.docx` has Author and Last Modified By set to the owner (read from the master resume's Author, else its Last Modified By; placeholders such as "Un-named" are skipped), Created and Modified set to the run time, and no comments, title, subject, keywords, category, status, identifier or version, so the document properties of the upload files carry no tool name or run_id (ADR-015 Amendment 6).
 - **Length capacity** (ADR-015 Amendment 2). Each editable paragraph may grow only up to a character capacity computed from the master on every run, using two constants in `fit_analysis_engine.py`: `RESUME_LINE_MIN_CHARS = 92` and `RESUME_LINE_MAX_CHARS = 111`, the shortest and longest full lines measured on the owner's template. They are a calibrated heuristic, not a page guarantee: recalibrate them if you change the template's font, size or margins. A line over capacity reverts to master text; length never deletes a bullet. A role kept out of the summary also stays within its master character total (Amendment 1 A3), checked in the same step as capacity. The prompt sends each paragraph's master length beside its capacity and calls the capacity a ceiling, not a target.
 - **Final checks.** Before the resume is written, Python confirms that every paragraph fits its capacity, that bullet counts stay within the master's, that each role kept out of the summary stays within its master total, that every bullet carrying a master bullet's ID is that bullet's exact text (and a line matching a master bullet of its own group carries its ID), that the headline, subtitle and summary paragraph are the exact master text when marked verified, and that no bullet group repeats a line (compared after collapsing whitespace and lower-casing). Any failure publishes an unchanged master copy, and the trace names the check that failed.
 - **Input limits.** The job description is never truncated: it is sent whole up to 40,000 characters (`JD_MAX_CHARS`), and a longer one stops the run before the credential is retrieved and before any API call or file write (ADR-015 Amendment 3). The master resume is sent whole up to 20,000 characters (`RESUME_MAX_CHARS`).
-- **Model.** The **JFA Model** setting (`jfa_model`, default `claude-opus-5-5`) takes an exact Anthropic model ID and is used for both calls (ADR-016). An unavailable model stops the analysis with a message pointing to the setting; there is no silent fallback.
+- **Model.** The **JFA Model** setting (`jfa_model`, default `claude-opus-5-5`) takes an exact Anthropic model ID and is used for all three actions (ADR-016). An unavailable model stops the fit analysis or the cover letter with a message pointing to the setting, and tailoring publishes a master copy with the same guidance; there is no silent fallback.
 - **Before sending.** Read every retuned line in the trace against its sources, then open the resume in Word and confirm the page count. Both are manual: neither is checked by the code.
 
 #### Known limits
