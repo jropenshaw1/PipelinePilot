@@ -17,7 +17,6 @@ import ob_bridge
 import vault
 from filesystem import ArchiveError
 from models import (
-    POST_APPLICATION_STATUSES,
     DEFAULT_STATUS,
     DEFAULT_STATUS_FILTER,
     DONE_STATUSES,
@@ -77,6 +76,25 @@ C_CARD = "#1e2a4a"        # Card background
 # ─────────────────────────────────────────────
 # Main Application Window
 # ─────────────────────────────────────────────
+
+def document_dates(db_path, cfg: dict, opp: dict) -> dict:
+    """ADR-018: the dates of the tailored resume and cover letter in this
+    opportunity's folder, for display. Never raises: a row must still draw."""
+    try:
+        return fit_analysis_engine.upload_file_dates(
+            database.get_folder_path(db_path, opp), opp.get("company_name") or "",
+            cfg.get(FILE_OWNER_KEY, ""))
+    except Exception:
+        return {"resume": None, "coverletter": None}
+
+
+def _document_date_label(parent, value, width):
+    """One list cell: the file's date in green, or a dash when there is no file."""
+    return ctk.CTkLabel(
+        parent, text=value or "\u2014", font=ctk.CTkFont(size=11),
+        text_color=C_SUCCESS if value else C_MUTED, width=width,
+    )
+
 
 class PipelinePilotApp(ctk.CTk):
     """
@@ -498,8 +516,9 @@ class PipelinePilotApp(ctk.CTk):
         # Column headers
         header_row = ctk.CTkFrame(self._list_container, fg_color="transparent")
         header_row.pack(fill="x", pady=(0, 4))
-        col_widths = [280, 200, 100, 90, 80]
-        col_labels = ["Company / Role", "Status", "Fit Score", "Applied", "Discovered"]
+        col_widths = [280, 200, 100, 90, 80, 80, 80]
+        col_labels = ["Company / Role", "Status", "Fit Score", "Applied", "Discovered",
+                      "Resume", "Letter"]
         for w, lbl in zip(col_widths, col_labels):
             ctk.CTkLabel(
                 header_row,
@@ -592,6 +611,11 @@ class PipelinePilotApp(ctk.CTk):
             text_color=C_MUTED,
             width=80,
         ).pack(side="left", padx=4)
+
+        # ADR-018: tailored resume and cover letter dates, read from the folder
+        docs = document_dates(self.db_path, self.cfg, opp)
+        for kind in ("resume", "coverletter"):
+            _document_date_label(row, docs.get(kind), 80).pack(side="left", padx=4)
 
         # Click handler on all children too
         for child in row.winfo_children():
@@ -1625,7 +1649,7 @@ class PipelinePilotApp(ctk.CTk):
     # ── Application Queue View (ADR-014) ──────
 
     def _show_application_queue(self):
-        """Application Queue: Ready then Analyzing opportunities, with the preparation checklist columns."""
+        """Application Queue: Ready then Analyzing opportunities, with what has been prepared for each."""
         self._clear_content()
 
         if not self.db_path:
@@ -1677,9 +1701,8 @@ class PipelinePilotApp(ctk.CTk):
             (70,  "Score"),
             (80,  "Status"),
             (50,  "JFA"),
-            (50,  "CL"),
-            (50,  "Resume"),
-            (90,  "Action"),
+            (80,  "Resume"),
+            (80,  "Letter"),
         ]
         for w, lbl in col_defs:
             ctk.CTkLabel(
@@ -1695,7 +1718,7 @@ class PipelinePilotApp(ctk.CTk):
             self._queue_row(list_container, opp)
 
     def _queue_row(self, container, opp: dict):
-        """Render a single Application Queue row with checklist columns."""
+        """Render a single Application Queue row: fit run done, resume date, letter date."""
         row = ctk.CTkFrame(container, fg_color=C_CARD, corner_radius=8, cursor="hand2")
         row.pack(fill="x", pady=3)
 
@@ -1739,54 +1762,22 @@ class PipelinePilotApp(ctk.CTk):
             fg_color=C_BLUE, corner_radius=6, text_color="white", width=80,
         ).pack(side="left", padx=4)
 
-        # Checkbox columns: JFA, CL Reviewed, Resume Reviewed
-        for col_key in ("jfa_completed", "cl_reviewed", "resume_reviewed"):
-            checked = opp.get(col_key, 0)
-            icon = "\u2713" if checked else "\u25CB"
-            color = C_SUCCESS if checked else C_MUTED
-            ctk.CTkLabel(
-                row, text=icon, font=ctk.CTkFont(size=14),
-                text_color=color, width=50,
-            ).pack(side="left", padx=4)
+        # Fit analysis run (set by the fit run itself)
+        ran = opp.get("jfa_completed", 0)
+        ctk.CTkLabel(
+            row, text="\u2713" if ran else "\u25CB", font=ctk.CTkFont(size=14),
+            text_color=C_SUCCESS if ran else C_MUTED, width=50,
+        ).pack(side="left", padx=4)
 
-        # Mark Applied button (only if not already Applied or beyond)
-        if opp.get("status") not in POST_APPLICATION_STATUSES:
-            all_checked = (
-                opp.get("jfa_completed", 0) == 1
-                and opp.get("cl_reviewed", 0) == 1
-                and opp.get("resume_reviewed", 0) == 1
-            )
-            btn_color = C_ACCENT if all_checked else C_PANEL
-            ctk.CTkButton(
-                row,
-                text="Mark Applied",
-                command=lambda fn=opp["folder_name"]: self._mark_applied(fn),
-                fg_color=btn_color,
-                hover_color="#c73652" if all_checked else C_BLUE,
-                font=ctk.CTkFont(size=10, weight="bold"),
-                width=90, height=28, corner_radius=6,
-            ).pack(side="left", padx=4)
-        else:
-            ctk.CTkLabel(
-                row, text=f"\u2713 {opp.get('status')}",
-                font=ctk.CTkFont(size=10), text_color=C_SUCCESS, width=90,
-            ).pack(side="left", padx=4)
+        # ADR-018: tailored resume and cover letter dates, read from the folder
+        docs = document_dates(self.db_path, self.cfg, opp)
+        for kind in ("resume", "coverletter"):
+            _document_date_label(row, docs.get(kind), 80).pack(side="left", padx=4)
 
         # Bind click on all children too
         for child in row.winfo_children():
             if not isinstance(child, ctk.CTkButton):
                 child.bind("<Button-1>", open_detail)
-
-    def _mark_applied(self, folder_name: str):
-        """One-click: set status=Applied, date_applied=today, follow_up=today+offset."""
-        today_str = date.today().isoformat()
-        follow_up = database.initial_follow_up(date.today()).isoformat()
-        database.update_opportunity(self.db_path, folder_name, {
-            "status": "Applied",
-            "date_applied": today_str,
-            "follow_up_date": follow_up,
-        })
-        self._show_application_queue()
 
     # ── Config helpers ─────────────────────────
 
@@ -2248,27 +2239,18 @@ class DetailWindow(ctk.CTkToplevel):
             justify="left",
         ).pack(anchor="w", pady=(0, 8))
 
+        # ADR-018: what exists in the folder, read from the files themselves
+        docs = document_dates(self.db_path, self.cfg, opp)
+        ctk.CTkLabel(
+            main,
+            text=(f"Tailored resume: {docs.get('resume') or 'not created'}"
+                  f"      Cover letter: {docs.get('coverletter') or 'not created'}"),
+            font=ctk.CTkFont(size=12),
+            text_color=C_TEXT,
+        ).pack(anchor="w", pady=(0, 8))
+
         self._field_check(main, "Decision Override (overrides Job Fit Analyst recommendation)", "decision_override")
         self._field_area(main, "Decision Notes", "decision_notes")
-
-        # ── Application Checklist ──
-        self._section(main, "Application Checklist")
-        self._field_check(main, "JFA completed", "jfa_completed")
-        self._field_check(main, "Cover letter reviewed", "cl_reviewed")
-        self._field_check(main, "Resume reviewed", "resume_reviewed")
-
-        # Mark Applied one-click (only if not already Applied or beyond)
-        if opp.get("status") not in POST_APPLICATION_STATUSES:
-            mark_btn = ctk.CTkButton(
-                main,
-                text="Mark Applied",
-                command=self._mark_applied_from_detail,
-                fg_color=C_ACCENT,
-                hover_color="#c73652",
-                font=ctk.CTkFont(size=12, weight="bold"),
-                width=140, height=36, corner_radius=8,
-            )
-            mark_btn.pack(anchor="w", pady=(4, 8))
 
         # ── Contact ──
         self._section(main, "Contact")
@@ -2430,31 +2412,6 @@ class DetailWindow(ctk.CTkToplevel):
             messagebox.showerror("Not Saved", str(error))
             return  # keep the window open; nothing changed
         messagebox.showinfo("Saved", "Changes saved successfully.")
-        self.destroy()
-
-    def _mark_applied_from_detail(self):
-        """One-click Mark Applied from the detail view."""
-        today_str = date.today().isoformat()
-        follow_up = database.initial_follow_up(date.today()).isoformat()
-
-        # Also save any pending checkbox state before marking applied
-        updates = {
-            "status": "Applied",
-            "date_applied": today_str,
-            "follow_up_date": follow_up,
-        }
-        # Capture current checkbox values
-        for key in ("jfa_completed", "cl_reviewed", "resume_reviewed", "decision_override"):
-            widget = self._fields.get(key)
-            if isinstance(widget, ctk.IntVar):
-                updates[key] = widget.get()
-
-        try:
-            database.update_opportunity(self.db_path, self.folder_name, updates)
-        except ArchiveError as error:
-            messagebox.showerror("Not Saved", str(error))
-            return
-        messagebox.showinfo("Applied", "Status set to Applied. Follow-up date auto-set.")
         self.destroy()
 
     def _run_fit_analysis(self):

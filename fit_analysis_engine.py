@@ -76,6 +76,22 @@ def upload_file_name(kind: str, company: str, owner: str = "") -> str:
     return f"{owner}_{stem}.docx" if owner else f"{stem}.docx"
 
 
+def upload_file_dates(folder_path, company: str, owner: str = "") -> dict:
+    """ADR-018: when the tailored resume and the cover letter in this folder
+    were last written. {"resume": "YYYY-MM-DD" or None, "coverletter": the same},
+    read from the files under their upload names, local time. The folder is the
+    source of truth, so nothing is stored. A missing folder or file gives None."""
+    dates = {}
+    for kind in ("resume", "coverletter"):
+        try:
+            path = Path(folder_path) / upload_file_name(kind, company, owner)
+            dates[kind] = (date.fromtimestamp(path.stat().st_mtime).isoformat()
+                           if path.is_file() else None)
+        except (OSError, TypeError, ValueError):
+            dates[kind] = None
+    return dates
+
+
 # ─────────────────────────────────────────────
 # Config
 # ─────────────────────────────────────────────
