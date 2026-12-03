@@ -19,6 +19,7 @@
 - **v1.6, amended** (November 4, 2026) — ADR-015 Amendment 5 (Short Upload File Names), accepted and implemented
 - **v1.6, amended** (November 11, 2026) — ADR-015 Amendment 6 (Clean Upload Files and Simple Publication), accepted and implemented
 - **v1.7** (December 2, 2026) — ADR-017 (On-Demand Resume and Cover Letter; Interview Guide Removed)
+- **v1.7, amended** (December 3, 2026) — ADR-017 Amendment 1 (No Cover Letter From the Master Resume)
 
 ---
 
@@ -1237,3 +1238,35 @@ Implemented December 2, 2026 against `main` at `7961550`. The decision was built
 - **Not covered by automated tests.** The window changes in `pipelinepilot.py` (buttons, per-action dialog wording, success view) were compiled and read but not run: the build environment has no Tk. They need the owner's manual check on Windows before this is counted as verified.
 - **Tests.** `test_on_demand_actions.py` (54 tests) covers the Consequences list. Six integration tests in `test_fit_engine.py` and one in `test_resume_publish.py` were rewritten for the split. Suite: 466 passed (412 before the change).
 - **Documentation:** Data Dictionary v1.4 amended (`_review/fit_result.json`, `jfa_completed`), README and CHANGELOG describe the implemented behavior.
+
+### Amendment 1: No Cover Letter From the Master Resume
+
+**Date:** December 3, 2026
+**Status:** Accepted by the owner on December 3, 2026 and implemented the same day. Reviewer confirmation is requested as part of the ADR-017 implementation review.
+
+**Context.** On December 3, 2026, during the first batch of real runs on the branch, the owner clicked Write Cover Letter on an opportunity that had a fit result but no tailored resume. The action did what Decision 3 specifies: it wrote the letter from the master resume and said so on the finish screen. The owner's instruction afterwards: "If a customized resume does not exist, I do not want the cover letter writer to ever run against my master resume. Would rather the call fail gracefully, informing me to generate a custom resume first."
+
+Decision 3 allowed the master as a fallback, and Alternatives Considered rejected "require a tailored resume before a cover letter can be written" on the ground that the owner may apply with the master resume. That ground was the author's assumption. The owner does not apply that way.
+
+**Decision.**
+
+1. Write Cover Letter requires the upload-named resume (`upload_file_name("resume", company, file_owner)`) in the opportunity folder. When it is absent the action stops before the credential is read, makes no model call, writes nothing, and reports: "Run Tailor Resume first. This opportunity has no tailored resume ({file name}). The cover letter is never written from the master resume."
+2. The saved fit result is checked first. An opportunity with neither a fit result nor a tailored resume reports "Run Fit Analysis first", since that is the step the owner has to take first.
+3. The master resume is no longer read by Write Cover Letter at all. `run_cover_letter()` still receives the master's path, used only for the document Author property as before.
+4. The rule for a folder resume that exists but cannot be read is unchanged: the action stops and names the file.
+
+This supersedes the "master only if none exists" sentence of Decision 3 ("Resume basis") and reverses the rejected alternative named above. Nothing else in ADR-017 changes.
+
+**Window changes made in the same commit** (found in the owner's first manual run, cosmetic):
+
+- When an action stops, the stage that was running is marked stopped instead of staying shown as in progress.
+- Retry is not offered when the message tells the owner to run another action first ("Run Fit Analysis first", "Run Tailor Resume first"), because retrying cannot succeed. `needs_another_action()` in the engine decides this from the start of the message.
+- The button row has a right margin so Write Cover Letter no longer touches the scrollbar.
+
+**Consequences.**
+
+- An accidental click on Write Cover Letter costs nothing: no call, no file.
+- A cover letter can no longer be produced for an opportunity whose resume was not tailored in PipelinePilot. A resume placed in the folder by hand under the upload name satisfies the check.
+- A letter already written from the master before this amendment stays in its folder until Write Cover Letter is run again after Tailor Resume, or the owner deletes it.
+- Tests: `test_letter_stops_when_no_folder_resume_exists` replaces the fallback test; `test_letter_reports_the_missing_fit_result_before_the_missing_resume` and `test_needs_another_action_covers_both_first_steps_only` are new. Four tests that reached the letter through the fallback now create the folder resume first. Suite: 468 passed.
+- The window changes were compiled and read, not run, in the build environment. The owner's first manual run on Windows (December 3, 2026) covered the code before this amendment: Windows suite 466 passed, and all three actions completed on a real opportunity.

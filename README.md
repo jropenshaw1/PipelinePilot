@@ -200,7 +200,7 @@ PipelinePilot integrates with the [Job Fit Analyst](https://github.com/jropensha
 
 - **A pass costs one call.** Run the fit analysis on every role; tailor a resume only when you decide to apply; write a letter only when the application takes one.
 - **The later actions need a saved fit result.** A role with no `_review/fit_result.json` (including every role analyzed before ADR-017) asks you to run the fit analysis first. A saved result that is damaged or incomplete is reported before any call is made.
-- **The cover letter follows the resume.** It is written from the resume in the folder, including edits you made in Word, and that resume is the only source for claims about your experience. With no tailored resume in the folder it uses the master and says so. A resume in the folder that cannot be read stops the action and is named; the master is not used in its place.
+- **The cover letter follows the resume.** It is written from the resume in the folder, including edits you made in Word, and that resume is the only source for claims about your experience. With no tailored resume in the folder it stops, tells you to run Tailor Resume first, and makes no model call. A resume in the folder that cannot be read also stops the action and is named. The letter is never written from the master resume (ADR-017 Amendment 1).
 - **A new fit run leaves an earlier resume and letter in place.** It replaces only the fit files and the saved result. If a fit run stops partway, the message lists which outputs are current and which are from the earlier run.
 - **No interview guide.** PipelinePilot no longer generates one; build it in a chat session when an employer asks for an interview. Guides already in a folder are left alone.
 
