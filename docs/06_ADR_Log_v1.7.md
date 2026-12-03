@@ -20,6 +20,7 @@
 - **v1.6, amended** (November 11, 2026) — ADR-015 Amendment 6 (Clean Upload Files and Simple Publication), accepted and implemented
 - **v1.7** (December 2, 2026) — ADR-017 (On-Demand Resume and Cover Letter; Interview Guide Removed)
 - **v1.7, amended** (December 3, 2026) — ADR-017 Amendment 1 (No Cover Letter From the Master Resume)
+- **v1.7, amended** (December 3, 2026) — ADR-018 (Document Dates Replace the Manual Checklist)
 
 ---
 
@@ -1270,3 +1271,41 @@ This supersedes the "master only if none exists" sentence of Decision 3 ("Resume
 - A letter already written from the master before this amendment stays in its folder until Write Cover Letter is run again after Tailor Resume, or the owner deletes it.
 - Tests: `test_letter_stops_when_no_folder_resume_exists` replaces the fallback test; `test_letter_reports_the_missing_fit_result_before_the_missing_resume` and `test_needs_another_action_covers_both_first_steps_only` are new. Four tests that reached the letter through the fallback now create the folder resume first. Suite: 468 passed.
 - The window changes were compiled and read, not run, in the build environment. The owner's first manual run on Windows (December 3, 2026) covered the code before this amendment: Windows suite 466 passed, and all three actions completed on a real opportunity.
+
+---
+
+## ADR-018: Document Dates Replace the Manual Checklist
+
+**Date:** December 3, 2026
+**Status:** Accepted by the owner on December 3, 2026 and implemented the same day on branch `adr-017-on-demand-steps`. Reviewer confirmation is requested as part of the ADR-017 implementation review.
+
+### Context
+
+1. Since ADR-017 the tailored resume and the cover letter are created by separate actions, so an opportunity can have a fit score and neither document, the resume only, or both. The fit score on the list tells the owner the fit analysis ran. Nothing on the list, the Application Queue or the detail window tells him whether the resume or the letter exists; he has to open the folder.
+2. The detail window has three manual checkboxes (`jfa_completed`, `cl_reviewed`, `resume_reviewed`) and a "Mark Applied" button, and the Application Queue shows the same three values plus its own "Mark Applied" button. The owner stopped using the checkboxes as soon as they were added and no longer uses "Mark Applied" (ADR-017 Context 9; retiring them was listed there as follow-up).
+3. The files themselves answer the question. The upload names are fixed (`upload_file_name()`), and the filesystem is the source of truth for this application.
+
+### Decision
+
+1. **Dates are read from the folder.** `upload_file_dates(folder_path, company, owner)` in `fit_analysis_engine.py` returns the last-modified date (local, `YYYY-MM-DD`) of the upload-named tailored resume and cover letter, or nothing for a file that is not there. Nothing is stored: no new column, no new file.
+2. **Where they show.** The opportunity list gains two columns, Resume and Letter. The Application Queue shows JFA (a check mark from `jfa_completed`), Resume and Letter. The detail window shows one line under the fit summary: "Tailored resume: {date or not created}      Cover letter: {date or not created}". A date is shown in the success color; a missing file is a dash on the lists.
+3. **The manual checklist is removed from the desktop app:** the Application Checklist section and its three checkboxes in the detail window, and the CL and Resume check columns in the Application Queue.
+4. **Both "Mark Applied" buttons are removed** (detail window and Application Queue), with `_mark_applied()` and `_mark_applied_from_detail()`. An application is recorded by setting Status to Applied and saving; that path already fills the applied date and the first follow-up date.
+5. **The Application Queue stays.** The owner uses it.
+6. **No schema change.** `cl_reviewed`, `resume_reviewed` and `jfa_completed` stay in the `opportunities` table with their stored values. `jfa_completed` is still written by the fit run. The MCP tool `pipi_mark_applied` and `POST_APPLICATION_STATUSES` in `models.py` are not touched.
+
+### Alternatives Considered
+
+- **Store the dates in SQLite when each action finishes.** Rejected: a file edited, replaced or deleted outside the app would leave the stored value wrong, and it would add columns. Reading the file cannot drift.
+- **A check mark instead of a date.** Rejected by the owner in favor of the date. The date also shows a letter that is older than the resume it should follow.
+- **Recognize older file names.** Rejected: the owner accepted that opportunities whose files were created under the older long names show no date. His current pipeline is clean and new opportunities use the upload names.
+- **Keep "Mark Applied".** Rejected by the owner.
+
+### Consequences
+
+- Each list row reads two file timestamps when the screen draws. `document_dates()` in `pipelinepilot.py` never raises, so a folder that is missing or unreachable shows dashes and the row still draws.
+- The date is the file's last-modified date. Editing the resume in Word changes it; so does any copy that resets the timestamp.
+- A file present under any name other than the current upload name shows as not created.
+- Tests: `test_document_dates.py` (six tests) covers present, absent, other names and owners, blank owner, missing folder, and that the desktop source no longer contains the checklist or "Mark Applied". Suite: 474 passed.
+- The window changes were compiled and read, not run, in the build environment. They need the owner's check on Windows.
+- Documentation: README, CHANGELOG, Data Dictionary v1.4 section 5.6.

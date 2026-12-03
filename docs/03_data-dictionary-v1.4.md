@@ -2,6 +2,7 @@
 
 - **v1.4** (November 4, 2026) — Short upload file names (ADR-015 Amendment 5): \file_owner` config key; `owner_resume_Company.docx` / `owner_coverletter_Company.docx`; trace prefix `TRACE_DO-NOT-UPLOAD-` (hyphen); earlier folders keep the underscore form. No database or schema change.`
 - **v1.4, amended** (November 11, 2026) — ADR-015 Amendment 6: upload files carry the owner's name and no tool metadata; the `run_id` lives in the trace only.
+- **v1.4, amended** (December 3, 2026) — ADR-018: `cl_reviewed` and `resume_reviewed` no longer shown or set by the desktop app
 - **v1.4, amended** (December 2, 2026) — ADR-017: `_review/fit_result.json` added as a folder artifact; the resume and cover letter are written by their own actions; `jfa_completed` means the fit analysis ran.
 
 **Version:** 1.4  
@@ -160,7 +161,7 @@ top_gaps:                 # List of 2–5 strings
 
 ### 5.6 Application Checklist Fields
 
-Shown in the Application Queue (Analyzing and Ready) and in the Application Checklist section of the detail view (ADR-014). Formerly the Pursuit Tracker fields.
+Formerly the Pursuit Tracker fields, then the Application Checklist (ADR-014). Since ADR-018 the desktop app no longer shows or sets `cl_reviewed` and `resume_reviewed`: it shows the dates of the tailored resume and cover letter files in the opportunity folder instead. The columns remain and keep their stored values. `jfa_completed` is still set by the fit run and shown in the Application Queue.
 
 | Column | Type | Nullable | Default | Description |
 |---|---|---|---|---|
