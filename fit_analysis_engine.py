@@ -2649,20 +2649,26 @@ def run_resume_tailoring(
 # Action 3: Write Cover Letter (ADR-017 Decision 4)
 # ─────────────────────────────────────────────
 
-MASTER_FALLBACK = ("Cover letter written from the master resume. "
-                   "No tailored resume was found in this folder.")
+NO_TAILORED_RESUME = ("Run Tailor Resume first. This opportunity has no tailored resume "
+                      "({name}). The cover letter is never written from the master resume.")
+RUN_ANOTHER_ACTION_FIRST = ("Run Fit Analysis first.", "Run Tailor Resume first.")
 
 
-def _letter_resume(folder_path: Path, company: str, file_owner: str, resume_path: str,
-                   _p) -> tuple[str, str]:
-    """The resume the letter is written from: (text, file name). The upload-named
-    resume in the folder when it exists, with the owner's Word edits; the master
-    only when there is none. A folder resume that cannot be read stops the action
-    and is named; the master is never used in its place. File name is "" for the master."""
+def needs_another_action(message: str) -> bool:
+    """True for a stop that running the same action again cannot fix: the owner
+    has to run Fit Analysis or Tailor Resume first."""
+    return str(message).startswith(RUN_ANOTHER_ACTION_FIRST)
+
+
+def _letter_resume(folder_path: Path, company: str, file_owner: str, _p) -> tuple[str, str]:
+    """The resume the letter is written from: (text, file name). Always the
+    upload-named resume in the folder, with the owner's Word edits (ADR-017
+    Amendment 1). With none there, or one that cannot be read, the action stops
+    and says so; the master resume is never used."""
     name = upload_file_name("resume", company, file_owner)
     path = Path(folder_path) / name
     if not path.exists():
-        return _master_resume_text(resume_path, _p), ""
+        raise RuntimeError(NO_TAILORED_RESUME.format(name=name))
     _p("Reading the resume in this folder...", name, stage="read_inputs")
     try:
         text = extract_docx_text(path)
@@ -2705,10 +2711,9 @@ def run_cover_letter(
     def _work():
         inp = _opportunity_inputs(db_path, job_search_root, folder_name, _p)
         folder_path, company, role = inp["folder_path"], inp["company"], inp["role"]
-        resume_text, resume_file = _letter_resume(folder_path, company, file_owner,
-                                                  resume_path, _p)
-        jd_text, resume_text = _apply_input_caps(inp["jd_text"], resume_text, resume_file)
         saved = load_fit_result(folder_path, COVER_LETTER_FIELDS)
+        resume_text, resume_file = _letter_resume(folder_path, company, file_owner, _p)
+        jd_text, resume_text = _apply_input_caps(inp["jd_text"], resume_text, resume_file)
 
         client = _client()
 
@@ -2718,8 +2723,7 @@ def run_cover_letter(
             personal_context=_load_context_skill(context_skill_path), model=model)
 
         _p("Generating cover letter document...", stage="cover_letter")
-        basis = (f"Cover letter written from {resume_file}." if resume_file
-                 else MASTER_FALLBACK)
+        basis = f"Cover letter written from {resume_file}."
         warnings, output_files = [], []
         try:
             output_files.append(generate_cover_letter(
@@ -2730,7 +2734,7 @@ def run_cover_letter(
             warnings.append(f"Cover letter: {e}")
             message = "The cover letter was not replaced."
 
-        result = {"message": message, "resume_used": resume_file or "master resume",
+        result = {"message": message, "resume_used": resume_file,
                   "warnings": warnings}
         _p("Complete.", message, stage="complete")
         on_success(result, output_files)

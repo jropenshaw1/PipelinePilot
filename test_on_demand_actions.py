@@ -400,18 +400,27 @@ def test_letter_is_written_from_the_resume_in_the_folder(env):
     assert "I ran the migration." in "\n".join(p.text for p in Document(str(files[0])).paragraphs)
 
 
-def test_letter_falls_back_to_the_master_only_when_no_folder_resume_exists(env):
+def test_letter_stops_when_no_folder_resume_exists(env):
+    """ADR-017 Amendment 1: the letter is never written from the master resume."""
     env.saved()
-    seen = {}
-
-    def letter(client, jd_text, resume_text, *a, **k):
-        seen["resume"] = resume_text
-        return json.loads(json.dumps(LETTER))
-    env.mp.setattr(fae, "_call_cover_letter_api", letter)
+    before = sorted(f.name for f in env.folder.rglob("*"))
     errors, results = env.run(fae.run_cover_letter, file_owner="pat")
-    assert errors == [] and seen["resume"] == env.resume.read_text(encoding="utf-8")
-    assert results[0][0]["message"] == ("Cover letter written from the master resume. "
-                                        "No tailored resume was found in this folder.")
+    assert results == [] and env.calls == []
+    assert errors == [fae.NO_TAILORED_RESUME.format(name="pat_resume_Acme.docx")]
+    assert errors[0].startswith("Run Tailor Resume first.")
+    assert sorted(f.name for f in env.folder.rglob("*")) == before
+
+
+def test_letter_reports_the_missing_fit_result_before_the_missing_resume(env):
+    errors, results = env.run(fae.run_cover_letter, file_owner="pat")
+    assert errors == [fae.NO_FIT_RESULT] and results == [] and env.calls == []
+
+
+def test_needs_another_action_covers_both_first_steps_only():
+    assert fae.needs_another_action(fae.NO_FIT_RESULT)
+    assert fae.needs_another_action(fae.NO_TAILORED_RESUME.format(name="x.docx"))
+    assert not fae.needs_another_action(fae.BAD_FIT_RESULT)
+    assert not fae.needs_another_action("x.docx is in this folder but could not be read")
 
 
 @pytest.mark.parametrize("content", [b"not a word file", None])
@@ -515,6 +524,7 @@ def test_letter_response_without_text_fails_before_any_write(reply):
 
 def test_failed_letter_call_leaves_the_earlier_letter(env, api_error):
     env.saved()
+    folder_resume(env)
     old = env.folder / "pat_coverletter_Acme.docx"
     old.write_bytes(b"previous cover letter")
     before = env.snapshot()
@@ -567,7 +577,12 @@ def test_progress_only_reports_stages_the_action_declares(env, action, stages):
         "resume": None, "trace": None, "state": "tailored", "retuned": 0,
         "outcome": "published", "warning": False, "message": "ok"})
     seen = []
-    errors, results = env.run(action, progress_cb=lambda step, detail="", stage=None: seen.append(stage))
+    kwargs = {}
+    if action is fae.run_cover_letter:
+        folder_resume(env)
+        kwargs["file_owner"] = "pat"
+    errors, results = env.run(action, progress_cb=lambda step, detail="", stage=None: seen.append(stage),
+                              **kwargs)
     assert errors == [] and len(results) == 1
     declared = [s[0] for s in stages]
     assert [s for s in dict.fromkeys(seen) if s != "complete"] == declared

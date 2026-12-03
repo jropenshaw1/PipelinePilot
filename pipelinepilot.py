@@ -2200,7 +2200,7 @@ class DetailWindow(ctk.CTkToplevel):
         # heading (three buttons do not fit beside it). Packed right to left, so
         # the on-screen order is Run Fit Analysis, Tailor Resume, Write Cover Letter.
         fit_button_row = ctk.CTkFrame(main, fg_color="transparent")
-        fit_button_row.pack(fill="x", pady=(0, 6))
+        fit_button_row.pack(fill="x", padx=(0, 14), pady=(0, 6))
         for text, command, color, hover, width in (
             ("Write Cover Letter", self._write_cover_letter, C_PANEL, C_BLUE, 140),
             ("Tailor Resume", self._tailor_resume, C_PANEL, C_BLUE, 120),
@@ -2810,7 +2810,7 @@ class AnalysisProgressDialog(ctk.CTkToplevel):
         self.after(0, _update)
 
     def _set_card_state(self, stage_id: str, state: str):
-        """Update a stage card's visual state: pending, active, or complete."""
+        """Update a stage card's visual state: pending, active, complete, or stopped."""
         card_info = self._stage_cards.get(stage_id)
         if not card_info or card_info["state"] == state:
             return
@@ -2829,6 +2829,11 @@ class AnalysisProgressDialog(ctk.CTkToplevel):
             card_info["card"].configure(fg_color=C_CARD)
             card_info["icon"].configure(text="\u2713", text_color=C_SUCCESS)
             card_info["name"].configure(text_color=C_SUCCESS)
+            card_info["sub"].configure(text_color=C_MUTED)
+        elif state == "stopped":
+            card_info["card"].configure(fg_color=C_CARD)
+            card_info["icon"].configure(text="\u2715", text_color=C_ACCENT)
+            card_info["name"].configure(text_color=C_ACCENT)
             card_info["sub"].configure(text_color=C_MUTED)
 
     def _handle_success(self, result: dict, output_files):
@@ -2866,11 +2871,17 @@ class AnalysisProgressDialog(ctk.CTkToplevel):
     def _handle_error(self, message: str):
         def _update():
             self._done = True
+            # The stage that was running did not finish.
+            for stage_id, _, _ in self._stages:
+                if self._stage_cards.get(stage_id, {}).get("state") == "active":
+                    self._set_card_state(stage_id, "stopped")
             self._step_var.set(self._words["failed"])
             self._detail_var.set("")
             self._error_var.set(message)
             self._error_lbl.pack(anchor="w", pady=(14, 8))
-            self._retry_btn.pack(anchor="w", pady=(8, 0))
+            # No Retry when another action has to run first: retrying cannot succeed.
+            if not fit_analysis_engine.needs_another_action(message):
+                self._retry_btn.pack(anchor="w", pady=(8, 0))
             self._close_btn.pack(anchor="w", pady=(8, 0))
         self.after(0, _update)
 

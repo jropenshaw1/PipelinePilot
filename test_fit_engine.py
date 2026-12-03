@@ -184,6 +184,7 @@ def test_actions_pass_file_owner_to_cover_letter_and_resume(tmp_path, monkeypatc
     resume = tmp_path / "resume.md"
     resume.write_text("r" * 300, encoding="utf-8")
     _saved(folder)
+    _folder_resume(folder, "openshaw")
     seen = {}
 
     def cover_letter(result, company, role, folder_path, file_owner="", author=""):
@@ -211,6 +212,14 @@ def test_actions_pass_file_owner_to_cover_letter_and_resume(tmp_path, monkeypatc
     assert seen == {"cover_letter": "openshaw", "resume": "openshaw"}
 
 
+def _folder_resume(folder, owner="pat"):
+    """The tailored resume Write Cover Letter requires (ADR-017 Amendment 1)."""
+    from docx import Document
+    doc = Document()
+    doc.add_paragraph("Ran the migration for 7,500 properties.")
+    doc.save(str(folder / fae.upload_file_name("resume", "Acme", owner)))
+
+
 def _run_with_stubs(tmp_path, monkeypatch, run, **stubs):
     """Run one of the two later actions (ADR-017) against a folder holding a JD
     and a saved fit result."""
@@ -221,6 +230,7 @@ def _run_with_stubs(tmp_path, monkeypatch, run, **stubs):
     resume = tmp_path / "resume.md"
     resume.write_text("r" * 300, encoding="utf-8")
     _saved(folder)
+    _folder_resume(folder)
     _opp(monkeypatch)
     for name, stub in stubs.items():
         monkeypatch.setattr(fae, name, stub)
