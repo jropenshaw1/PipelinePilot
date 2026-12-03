@@ -1,6 +1,7 @@
 """ADR-018: the tailored resume and cover letter dates shown on the list, the
 Application Queue and the detail window come from the files in the folder."""
 import os
+import re
 from datetime import date, datetime
 from pathlib import Path
 
@@ -52,3 +53,15 @@ def test_the_desktop_app_has_no_mark_applied_or_checklist():
                  "cl_reviewed", "resume_reviewed"):
         assert gone not in source
     assert source.count("document_dates(self.db_path, self.cfg, opp)") == 3
+
+
+def test_list_headers_and_rows_share_one_set_of_column_widths():
+    """Owner's manual run, December 3, 2026: the list header was wider than the
+    row cells, so each date sat under the header to its left."""
+    source = (Path(__file__).parent / "pipelinepilot.py").read_text(encoding="utf-8")
+    assert source.count("_column_headers(") == 3            # the helper and its two calls
+    for name, table in (("_list_row", "LIST_WIDTH"), ("_queue_row", "QUEUE_WIDTH")):
+        start = source.index(f"    def {name}(")
+        body = source[start:source.index("\n    def ", start + 10)]
+        assert table in body
+        assert not re.search(r"width=\d", body), f"{name} has a hard-coded column width"

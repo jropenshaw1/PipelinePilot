@@ -88,6 +88,27 @@ def document_dates(db_path, cfg: dict, opp: dict) -> dict:
         return {"resume": None, "coverletter": None}
 
 
+# Column widths for the two list screens. The header and the rows both read
+# these, so a header cannot drift from the values under it.
+LIST_COLUMNS = [("Company / Role", 280), ("Status", 100), ("Fit Score", 90),
+                ("Applied", 80), ("Discovered", 80), ("Resume", 80), ("Letter", 80)]
+QUEUE_COLUMNS = [("Company / Role", 200), ("Score", 70), ("Status", 80),
+                 ("JFA", 50), ("Resume", 80), ("Letter", 80)]
+LIST_WIDTH, QUEUE_WIDTH = dict(LIST_COLUMNS), dict(QUEUE_COLUMNS)
+
+
+def _column_headers(parent, columns):
+    """One header row. The first column is left-aligned with the same left
+    margin as the name cell in a row; the others are centered like their values."""
+    header_row = ctk.CTkFrame(parent, fg_color="transparent")
+    header_row.pack(fill="x", pady=(0, 4))
+    for i, (label, width) in enumerate(columns):
+        ctk.CTkLabel(
+            header_row, text=label, font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=C_MUTED, width=width, anchor="w" if i == 0 else "center",
+        ).pack(side="left", padx=(12, 4) if i == 0 else 4)
+
+
 def _document_date_label(parent, value, width):
     """One list cell: the file's date in green, or a dash when there is no file."""
     return ctk.CTkLabel(
@@ -513,21 +534,7 @@ class PipelinePilotApp(ctk.CTk):
             ).pack(pady=40)
             return
 
-        # Column headers
-        header_row = ctk.CTkFrame(self._list_container, fg_color="transparent")
-        header_row.pack(fill="x", pady=(0, 4))
-        col_widths = [280, 200, 100, 90, 80, 80, 80]
-        col_labels = ["Company / Role", "Status", "Fit Score", "Applied", "Discovered",
-                      "Resume", "Letter"]
-        for w, lbl in zip(col_widths, col_labels):
-            ctk.CTkLabel(
-                header_row,
-                text=lbl,
-                font=ctk.CTkFont(size=11, weight="bold"),
-                text_color=C_MUTED,
-                width=w,
-                anchor="w",
-            ).pack(side="left", padx=4)
+        _column_headers(self._list_container, LIST_COLUMNS)
 
         for opp in opportunities:
             self._list_row(opp)
@@ -544,7 +551,7 @@ class PipelinePilotApp(ctk.CTk):
         row.bind("<Button-1>", lambda *args, o=opp: self._open_detail(o["folder_name"]))
 
         # Company / Role
-        name_frame = ctk.CTkFrame(row, fg_color="transparent", width=280)
+        name_frame = ctk.CTkFrame(row, fg_color="transparent", width=LIST_WIDTH["Company / Role"])
         name_frame.pack(side="left", padx=(12, 4), pady=10)
         name_frame.pack_propagate(False)
 
@@ -573,7 +580,7 @@ class PipelinePilotApp(ctk.CTk):
             fg_color=status_color,
             corner_radius=6,
             text_color="white",
-            width=100,
+            width=LIST_WIDTH["Status"],
         )
         status_lbl.pack(side="left", padx=4)
 
@@ -591,7 +598,7 @@ class PipelinePilotApp(ctk.CTk):
             text=fit_text,
             font=ctk.CTkFont(size=12),
             text_color=fit_color if fit else C_MUTED,
-            width=90,
+            width=LIST_WIDTH["Fit Score"],
         ).pack(side="left", padx=4)
 
         # Date applied
@@ -600,7 +607,7 @@ class PipelinePilotApp(ctk.CTk):
             text=opp.get("date_applied") or "—",
             font=ctk.CTkFont(size=11),
             text_color=C_MUTED,
-            width=80,
+            width=LIST_WIDTH["Applied"],
         ).pack(side="left", padx=4)
 
         # Date discovered
@@ -609,13 +616,13 @@ class PipelinePilotApp(ctk.CTk):
             text=opp.get("date_discovered") or "—",
             font=ctk.CTkFont(size=11),
             text_color=C_MUTED,
-            width=80,
+            width=LIST_WIDTH["Discovered"],
         ).pack(side="left", padx=4)
 
         # ADR-018: tailored resume and cover letter dates, read from the folder
         docs = document_dates(self.db_path, self.cfg, opp)
-        for kind in ("resume", "coverletter"):
-            _document_date_label(row, docs.get(kind), 80).pack(side="left", padx=4)
+        for kind, column in (("resume", "Resume"), ("coverletter", "Letter")):
+            _document_date_label(row, docs.get(kind), LIST_WIDTH[column]).pack(side="left", padx=4)
 
         # Click handler on all children too
         for child in row.winfo_children():
@@ -1693,26 +1700,7 @@ class PipelinePilotApp(ctk.CTk):
             ).pack(pady=40)
             return
 
-        # Column headers
-        header_row = ctk.CTkFrame(list_container, fg_color="transparent")
-        header_row.pack(fill="x", pady=(0, 4))
-        col_defs = [
-            (200, "Company / Role"),
-            (70,  "Score"),
-            (80,  "Status"),
-            (50,  "JFA"),
-            (80,  "Resume"),
-            (80,  "Letter"),
-        ]
-        for w, lbl in col_defs:
-            ctk.CTkLabel(
-                header_row,
-                text=lbl,
-                font=ctk.CTkFont(size=11, weight="bold"),
-                text_color=C_MUTED,
-                width=w,
-                anchor="w",
-            ).pack(side="left", padx=4)
+        _column_headers(list_container, QUEUE_COLUMNS)
 
         for opp in opportunities:
             self._queue_row(list_container, opp)
@@ -1729,7 +1717,7 @@ class PipelinePilotApp(ctk.CTk):
         row.bind("<Button-1>", open_detail)
 
         # Company / Role
-        name_frame = ctk.CTkFrame(row, fg_color="transparent", width=200)
+        name_frame = ctk.CTkFrame(row, fg_color="transparent", width=QUEUE_WIDTH["Company / Role"])
         name_frame.pack(side="left", padx=(12, 4), pady=10)
         name_frame.pack_propagate(False)
         ctk.CTkLabel(
@@ -1752,27 +1740,27 @@ class PipelinePilotApp(ctk.CTk):
             fit_text = "--"
         ctk.CTkLabel(
             row, text=fit_text, font=ctk.CTkFont(size=12),
-            text_color=fit_color, width=70,
+            text_color=fit_color, width=QUEUE_WIDTH["Score"],
         ).pack(side="left", padx=4)
 
         # Status badge
         status = opp.get("status", DEFAULT_STATUS)
         ctk.CTkLabel(
             row, text=status, font=ctk.CTkFont(size=11),
-            fg_color=C_BLUE, corner_radius=6, text_color="white", width=80,
+            fg_color=C_BLUE, corner_radius=6, text_color="white", width=QUEUE_WIDTH["Status"],
         ).pack(side="left", padx=4)
 
         # Fit analysis run (set by the fit run itself)
         ran = opp.get("jfa_completed", 0)
         ctk.CTkLabel(
             row, text="\u2713" if ran else "\u25CB", font=ctk.CTkFont(size=14),
-            text_color=C_SUCCESS if ran else C_MUTED, width=50,
+            text_color=C_SUCCESS if ran else C_MUTED, width=QUEUE_WIDTH["JFA"],
         ).pack(side="left", padx=4)
 
         # ADR-018: tailored resume and cover letter dates, read from the folder
         docs = document_dates(self.db_path, self.cfg, opp)
-        for kind in ("resume", "coverletter"):
-            _document_date_label(row, docs.get(kind), 80).pack(side="left", padx=4)
+        for kind, column in (("resume", "Resume"), ("coverletter", "Letter")):
+            _document_date_label(row, docs.get(kind), QUEUE_WIDTH[column]).pack(side="left", padx=4)
 
         # Bind click on all children too
         for child in row.winfo_children():
