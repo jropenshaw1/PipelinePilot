@@ -1370,3 +1370,5 @@ Suite after the closure: 485 passed (Linux build): two tests replace the three t
 > Write Cover Letter needs a tailored resume in the opportunity folder. It stops when there is none, when the file cannot be read, when the master cannot be read for comparison, or when the file's text matches the master resume as currently configured.
 
 The sentence "The cover letter is never written from the master resume" is removed from the three on-screen messages and from the README. Amendment 1's title and text above are left as written on December 3; this paragraph is the current statement of the rule. Behavior is unchanged from `92e9813`.
+
+**Gee, closure 2 (December 4, 2026): CONFIRM.** The remaining master-copy objection is closed by the narrower contract and the owner's acceptance of its limit. Gee's note for the record: different text does not prove actual tailoring; that is the acknowledged, owner-accepted limitation. With this, all three reviewers have confirmed the branch as merged: Gee (OpenAI), Lexi on Gemini 4 Neon (Google) and Grok (xAI). Windows at `e5bb2bf`: 485 passed.
