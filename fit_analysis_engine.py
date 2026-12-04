@@ -2681,15 +2681,15 @@ def run_resume_tailoring(
 # ─────────────────────────────────────────────
 
 NO_TAILORED_RESUME = ("Run Tailor Resume first. This opportunity has no tailored resume "
-                      "({name}). The cover letter is never written from the master resume.")
+                      "({name}), and Write Cover Letter needs one.")
 MASTER_COPY_RESUME = ("Run Tailor Resume again. {name} has the same text as the master "
                       "resume, so it is not a tailored resume. A tailoring run that does "
                       "not succeed publishes the master unchanged; its trace in _review "
-                      "says why. The cover letter is never written from the master resume.")
+                      "says why.")
 MASTER_NOT_COMPARED = ("{name} could not be checked against the master resume, so the cover "
-                       "letter was not written.\n\n{error}\n\nThe cover letter is never "
-                       "written from the master resume, and confirming that means comparing "
-                       "the two files. Check Settings → Resume Path, then run Write Cover "
+                       "letter was not written.\n\n{error}\n\nWrite Cover Letter needs a "
+                       "tailored resume, and confirming that this file is one means comparing "
+                       "it with the master. Check Settings → Resume Path, then run Write Cover "
                        "Letter again.")
 RUN_ANOTHER_ACTION_FIRST = ("Run Fit Analysis first.", "Run Tailor Resume first.",
                             "Run Tailor Resume again.", BAD_FIT_RESULT)
@@ -2710,8 +2710,11 @@ def _letter_resume(folder_path: Path, company: str, file_owner: str, resume_path
     publishes the master unchanged under the upload name, and a hand copy of
     the master is the same thing; a copy the owner has since edited is
     different text and counts as customized. The master is read here only to
-    make that comparison, and its text never reaches the model. If the master
-    cannot be read, the comparison cannot be made and the action stops."""
+    make that comparison, and its text is not sent to the model. If the master
+    cannot be read, the comparison cannot be made and the action stops. The
+    comparison is with the master as currently configured: a copy of an earlier
+    version of the master is not detected (accepted by the owner, ADR-017
+    confirmation round)."""
     name = upload_file_name("resume", company, file_owner)
     path = Path(folder_path) / name
     if not path.exists():

@@ -455,7 +455,7 @@ def test_letter_is_written_from_the_resume_in_the_folder(env):
 
 
 def test_letter_stops_when_no_folder_resume_exists(env):
-    """ADR-017 Amendment 1: the letter is never written from the master resume."""
+    """ADR-017 Amendment 1: Write Cover Letter needs a tailored resume in the folder."""
     env.saved()
     before = sorted(f.name for f in env.folder.rglob("*"))
     errors, results = env.run(fae.run_cover_letter, file_owner="pat")
