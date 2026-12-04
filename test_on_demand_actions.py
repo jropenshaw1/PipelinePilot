@@ -251,6 +251,59 @@ def test_summary_open_in_word_is_kept_and_the_run_completes(env):
     assert len(env.updates) == 1
 
 
+def test_first_summary_that_cannot_be_staged_stops_the_run(env):
+    """Code review, December 3, 2026 (Gee): a PermissionError while writing the
+    new summary is not a file open in Word. With no earlier summary the run must
+    stop, not record a score for a summary that does not exist."""
+    env.answer("_call_api", GOOD)
+    def refuse(self, path, *a, **k):
+        raise PermissionError(13, "Permission denied")
+    env.mp.setattr(type(fae.build_fit_summary(GOOD, "Acme", "Director", "")), "save", refuse)
+    errors, results = env.run(fae.run_fit_analysis)
+    assert results == [] and env.updates == [] and len(errors) == 1
+    assert "saving FitAnalysis_Acme.docx failed" in errors[0]
+    assert "FitAnalysis_Acme.docx" not in env.names()
+    assert "FitAnalysis_Acme.docx.new" not in env.names()
+
+
+def test_refused_staging_write_stops_the_run_even_with_an_earlier_summary(env):
+    old = env.folder / "FitAnalysis_Acme.docx"
+    old.write_bytes(b"previous summary")
+    env.answer("_call_api", GOOD)
+
+    def refuse(self, path, *a, **k):
+        raise PermissionError(13, "Permission denied")
+    env.mp.setattr(type(fae.build_fit_summary(GOOD, "Acme", "Director", "")), "save", refuse)
+    errors, results = env.run(fae.run_fit_analysis)
+    assert results == [] and env.updates == [] and len(errors) == 1
+    assert old.read_bytes() == b"previous summary"
+
+
+def test_first_summary_whose_replace_is_refused_stops_the_run(env):
+    env.answer("_call_api", GOOD)
+    _fail_replace(env, "FitAnalysis_Acme.docx", PermissionError(13, "Permission denied"))
+    errors, results = env.run(fae.run_fit_analysis)
+    assert results == [] and env.updates == [] and len(errors) == 1
+    assert "FitAnalysis_Acme.docx" not in env.names()
+
+
+def test_locked_summary_then_failed_database_update_does_not_say_files_are_current(env):
+    """Code review, December 3, 2026 (Lexi NB-3, Gee)."""
+    old = env.folder / "FitAnalysis_Acme.docx"
+    old.write_bytes(b"previous summary")
+    env.answer("_call_api", GOOD)
+    _fail_replace(env, "FitAnalysis_Acme.docx", PermissionError(13, "Permission denied"))
+
+    def boom(db, name, updates):
+        raise RuntimeError("database is locked")
+    env.mp.setattr(fae.database, "update_opportunity", boom)
+    errors, results = env.run(fae.run_fit_analysis)
+    assert results == [] and len(errors) == 1
+    assert "The files are current" not in errors[0]
+    assert "the fit summary was not replaced" in errors[0]
+    assert "Fit summary: FitAnalysis_Acme.docx not replaced" in errors[0]
+
+
 def test_failed_database_update_says_files_are_current(env):
     env.answer("_call_api", GOOD)
 
@@ -416,11 +469,85 @@ def test_letter_reports_the_missing_fit_result_before_the_missing_resume(env):
     assert errors == [fae.NO_FIT_RESULT] and results == [] and env.calls == []
 
 
-def test_needs_another_action_covers_both_first_steps_only():
+def test_needs_another_action_covers_every_stop_a_retry_cannot_fix():
+    """Code review, December 3, 2026 (Lexi NB-4): a damaged saved result also
+    needs Fit Analysis, so it must not offer Retry either."""
     assert fae.needs_another_action(fae.NO_FIT_RESULT)
     assert fae.needs_another_action(fae.NO_TAILORED_RESUME.format(name="x.docx"))
-    assert not fae.needs_another_action(fae.BAD_FIT_RESULT)
+    assert fae.needs_another_action(fae.MASTER_COPY_RESUME.format(name="x.docx"))
+    assert fae.needs_another_action(f"{fae.BAD_FIT_RESULT}\n\n(fit_result.json: missing: gaps)")
     assert not fae.needs_another_action("x.docx is in this folder but could not be read")
+    assert not fae.needs_another_action("APIConnectionError: connection reset")
+
+
+def test_tailoring_that_fell_back_to_the_master_then_stops_the_letter(env, api_error):
+    """Code review, December 3, 2026 (Gee): a failed tailoring run publishes the
+    master unchanged under the upload name. The next letter run must not accept
+    that file as a tailored resume."""
+    make_master(env.tmp / "resume.docx")
+    env.saved()
+    env.mp.undo()
+    vault_reads = []
+    env.mp.setattr(fae.vault, "get_secret", lambda *a, **k: vault_reads.append(1) or "key")
+    env.mp.setattr(fae.database, "get_opportunity",
+                   lambda db, name: {"company_name": "Acme", "role_title": "Director",
+                                     "job_url": None, "status": "Analyzing"})
+    env.mp.setattr(fae, "_client",
+                   lambda: _NotFoundClient(api_error("NotFoundError", 404, "model: claude-test-1")))
+    errors, results = env.run(fae.run_resume_tailoring, file_owner="pat")
+    assert errors == [] and results[0][0]["state"] == "master-copy"
+    assert (env.folder / "pat_resume_Acme.docx").is_file()
+
+    letter_calls = []
+    env.mp.setattr(fae, "_call_cover_letter_api", lambda *a, **k: letter_calls.append(1))
+    del vault_reads[:]
+    before = env.snapshot()
+    errors, results = env.run(fae.run_cover_letter, file_owner="pat")
+    assert results == [] and vault_reads == [] and letter_calls == []
+    assert errors == [fae.MASTER_COPY_RESUME.format(name="pat_resume_Acme.docx")]
+    assert env.snapshot() == before
+
+    # The owner then customizes that copy by hand: it is no longer the master.
+    resume = env.folder / "pat_resume_Acme.docx"
+    doc = Document(str(resume))
+    doc.add_paragraph("Added by hand: led the Acme-relevant vendor consolidation.")
+    doc.save(str(resume))
+    env.mp.setattr(fae, "_call_cover_letter_api",
+                   lambda *a, **k: json.loads(json.dumps(LETTER)))
+    errors, results = env.run(fae.run_cover_letter, file_owner="pat")
+    assert errors == [] and len(results) == 1
+
+
+def test_a_hand_copy_of_the_master_under_the_upload_name_stops_the_letter(env):
+    make_master(env.tmp / "resume.docx")
+    env.saved()
+    (env.folder / "pat_resume_Acme.docx").write_bytes((env.tmp / "resume.docx").read_bytes())
+    errors, results = env.run(fae.run_cover_letter, file_owner="pat")
+    assert results == [] and env.calls == []
+    assert errors == [fae.MASTER_COPY_RESUME.format(name="pat_resume_Acme.docx")]
+
+
+@pytest.mark.parametrize("state, stops", [("tailored", False), ("partial", False),
+                                          ("master-copy", True)])
+def test_trace_state_decides_only_when_the_master_cannot_be_read(env, state, stops):
+    """Env has no master .docx, so the comparison cannot be made."""
+    env.saved()
+    folder_resume(env)
+    (env.folder / fae.TRACE_DIR / "TRACE_DO-NOT-UPLOAD-pat_resume_Acme.md").write_text(
+        f"# Resume trace: Acme | Director\n\n**run_id:** `r1`\n**state:** {state}\n", encoding="utf-8")
+    env.answer("_call_cover_letter_api", LETTER)
+    errors, results = env.run(fae.run_cover_letter, file_owner="pat")
+    assert bool(errors) is stops and bool(results) is not stops
+    assert ("_call_cover_letter_api" in env.calls) is not stops
+
+
+def test_letter_accepts_a_folder_resume_that_has_no_trace(env):
+    """A resume placed in the folder by hand under the upload name (Amendment 1)."""
+    env.saved()
+    folder_resume(env)
+    env.answer("_call_cover_letter_api", LETTER)
+    errors, results = env.run(fae.run_cover_letter, file_owner="pat")
+    assert errors == [] and len(results) == 1
 
 
 @pytest.mark.parametrize("content", [b"not a word file", None])

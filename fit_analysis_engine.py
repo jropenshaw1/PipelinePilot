@@ -10,8 +10,8 @@
 #       - {owner}_resume_{Company}.docx
 #       - _review/TRACE_DO-NOT-UPLOAD-{owner}_resume_{Company}.md  (ADR-015 review
 #         trace; in a subfolder so a file picker never offers it beside the resume)
-#   - Write Cover Letter: one call writes the letter from the resume in the
-#     folder (the master when there is none). Writes
+#   - Write Cover Letter: one call writes the letter from the tailored resume
+#     in the folder; with none there it stops (ADR-017 Amendment 1). Writes
 #       - {owner}_coverletter_{Company}.docx
 #   The two upload files use short names because some ATS upload forms reject
 #   long file names (ADR-015 amendment, 2026-11-04). {owner} is the file_owner
@@ -87,7 +87,7 @@ def upload_file_dates(folder_path, company: str, owner: str = "") -> dict:
             path = Path(folder_path) / upload_file_name(kind, company, owner)
             dates[kind] = (date.fromtimestamp(path.stat().st_mtime).isoformat()
                            if path.is_file() else None)
-        except (OSError, TypeError, ValueError):
+        except (OSError, TypeError, ValueError, AttributeError, OverflowError):
             dates[kind] = None
     return dates
 
@@ -626,7 +626,9 @@ def document_author(resume_path: str) -> str:
 
 
 class OutputNotReplaced(Exception):
-    """A generated file could not be put in place; the run goes on and warns."""
+    """A generated file could not be put in place. `locked` is True only when
+    save_replacing() wrote the new file and replacing an existing one was refused."""
+    locked = False
 
 
 def save_replacing(doc, out: Path) -> Path:
@@ -634,14 +636,21 @@ def save_replacing(doc, out: Path) -> Path:
     step. A file open in Word cannot be replaced; the previous one is kept."""
     out = Path(out)
     new = out.with_name(out.name + ".new")
+    replacing = False
     try:
         doc.save(str(new))       # a failed or partial staging write is removed below
+        replacing = True
         _replace(new, out)
     except OSError as e:
         left = "" if _safe_unlink(new) else f"; staging file left: {new.name}"
         kept = ("previous file kept (is it open in Word?)" if out.exists()
                 else "no file written")
-        raise OutputNotReplaced(f"{out.name} not replaced ({e}); {kept}{left}") from e
+        error = OutputNotReplaced(f"{out.name} not replaced ({e}); {kept}{left}")
+        # Locked means one thing only: the new file was written, and replacing
+        # an existing file was refused. A refused staging write, or a first
+        # write with no earlier file, is a failure to save, not a lock.
+        error.locked = replacing and isinstance(e, PermissionError) and out.exists()
+        raise error from e
     return out
 
 
@@ -2563,9 +2572,11 @@ def run_fit_analysis(
                 written_summary = save_replacing(summary_doc, summary_path)
                 current.append(steps[2])
             except OutputNotReplaced as e:
-                # A summary open in Word is kept and named (ADR-015 Amendment 6
-                # E2a); the run goes on. Any other failure to save it stops the run.
-                if not isinstance(e.__cause__, PermissionError):
+                # An existing summary that is open in Word is kept and named
+                # (ADR-015 Amendment 6 E2a); the run goes on. Any other failure
+                # to save it, including a first summary that could not be
+                # written at all, stops the run.
+                if not e.locked:
                     raise
                 warnings.append(f"Fit summary: {e}")
 
@@ -2597,9 +2608,13 @@ def _partial_fit_message(step: str, error: Exception, steps: list, current: list
              "Current, from this run: " + ", ".join(current) + ".",
              "Not updated, still from an earlier run if one exists: " + ", ".join(stale) + "."]
     lines += [w for w in warnings]
-    if step == steps[-1]:
+    if step == steps[-1] and not warnings:
         lines += ["", "The files are current; the score recorded in the database is "
                       "still from the earlier run. Run Fit Analysis again."]
+    elif step == steps[-1]:
+        lines += ["", "The score recorded in the database is still from the earlier "
+                      "run, and the fit summary was not replaced. Close the summary "
+                      "in Word and run Fit Analysis again."]
     else:
         lines += ["", "Run Fit Analysis again."]
     return "\n".join(lines)
@@ -2667,20 +2682,53 @@ def run_resume_tailoring(
 
 NO_TAILORED_RESUME = ("Run Tailor Resume first. This opportunity has no tailored resume "
                       "({name}). The cover letter is never written from the master resume.")
-RUN_ANOTHER_ACTION_FIRST = ("Run Fit Analysis first.", "Run Tailor Resume first.")
+MASTER_COPY_RESUME = ("Run Tailor Resume again. {name} has the same text as the master "
+                      "resume, so it is not a tailored resume. A tailoring run that does "
+                      "not succeed publishes the master unchanged; its trace in _review "
+                      "says why. The cover letter is never written from the master resume.")
+RUN_ANOTHER_ACTION_FIRST = ("Run Fit Analysis first.", "Run Tailor Resume first.",
+                            "Run Tailor Resume again.", BAD_FIT_RESULT)
 
 
 def needs_another_action(message: str) -> bool:
     """True for a stop that running the same action again cannot fix: the owner
-    has to run Fit Analysis or Tailor Resume first."""
+    has to run Fit Analysis or Tailor Resume before this one can work."""
     return str(message).startswith(RUN_ANOTHER_ACTION_FIRST)
 
 
-def _letter_resume(folder_path: Path, company: str, file_owner: str, _p) -> tuple[str, str]:
+def _trace_state(trace_path: Path) -> str:
+    """The state line of a resume trace ("tailored", "partial" or "master-copy"),
+    or "" when there is no trace or it cannot be read."""
+    try:
+        for line in Path(trace_path).read_text(encoding="utf-8").splitlines()[:12]:
+            if line.startswith("**state:**"):
+                return line.split("**state:**", 1)[1].strip()
+    except (OSError, UnicodeDecodeError):
+        pass
+    return ""
+
+
+def _is_master_copy(text: str, folder_path: Path, name: str, resume_path: str) -> bool:
+    """True when the folder resume is the master under the upload name. A
+    tailoring run that fails publishes exactly that (state master-copy), and a
+    hand copy of the master is the same thing. The test is the text itself, so a
+    copy the owner has since edited counts as customized. Only when the master
+    cannot be read for comparison does the trace's recorded state decide."""
+    try:
+        master = extract_docx_text(_master_docx_path(resume_path))
+    except Exception:
+        trace = Path(folder_path) / TRACE_DIR / f"{TRACE_PREFIX}{name[:-len('.docx')]}.md"
+        return _trace_state(trace) == "master-copy"
+    return " ".join(text.split()) == " ".join(master.split())
+
+
+def _letter_resume(folder_path: Path, company: str, file_owner: str, resume_path: str,
+                   _p) -> tuple[str, str]:
     """The resume the letter is written from: (text, file name). Always the
     upload-named resume in the folder, with the owner's Word edits (ADR-017
-    Amendment 1). With none there, or one that cannot be read, the action stops
-    and says so; the master resume is never used."""
+    Amendment 1). With none there, one that cannot be read, or one whose text
+    is the master's, the action stops and says so. The master is read here only
+    to make that comparison; its text never reaches the model."""
     name = upload_file_name("resume", company, file_owner)
     path = Path(folder_path) / name
     if not path.exists():
@@ -2700,6 +2748,8 @@ def _letter_resume(folder_path: Path, company: str, file_owner: str, _p) -> tupl
             "The master resume was not used in its place. Repair or remove the "
             "file, then run Write Cover Letter again."
         )
+    if _is_master_copy(text, folder_path, name, resume_path):
+        raise RuntimeError(MASTER_COPY_RESUME.format(name=name))
     return text, name
 
 
@@ -2728,7 +2778,8 @@ def run_cover_letter(
         inp = _opportunity_inputs(db_path, job_search_root, folder_name, _p)
         folder_path, company, role = inp["folder_path"], inp["company"], inp["role"]
         saved = load_fit_result(folder_path, COVER_LETTER_FIELDS)
-        resume_text, resume_file = _letter_resume(folder_path, company, file_owner, _p)
+        resume_text, resume_file = _letter_resume(folder_path, company, file_owner,
+                                                  resume_path, _p)
         jd_text, resume_text = _apply_input_caps(inp["jd_text"], resume_text, resume_file)
 
         client = _client()
