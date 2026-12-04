@@ -37,6 +37,7 @@ class Env:
         (self.folder / "JD_Acme_Director.txt").write_text(JD, encoding="utf-8")
         self.resume = tmp_path / "resume.md"
         self.resume.write_text("Master resume text. " * 20, encoding="utf-8")
+        make_master(tmp_path / "resume.docx")   # the .docx the letter is compared with
         self.calls, self.updates = [], []
         monkeypatch.setattr(fae.vault, "get_secret",
                             lambda *a, **k: self.calls.append("vault") or "key")
@@ -527,18 +528,34 @@ def test_a_hand_copy_of_the_master_under_the_upload_name_stops_the_letter(env):
     assert errors == [fae.MASTER_COPY_RESUME.format(name="pat_resume_Acme.docx")]
 
 
-@pytest.mark.parametrize("state, stops", [("tailored", False), ("partial", False),
-                                          ("master-copy", True)])
-def test_trace_state_decides_only_when_the_master_cannot_be_read(env, state, stops):
-    """Env has no master .docx, so the comparison cannot be made."""
+def test_letter_stops_when_the_master_cannot_be_read_for_comparison(env):
+    """Confirmation round, December 4, 2026 (Gee item 3): with no master to
+    compare against, nothing shows the folder resume is not the master, so the
+    action stops. It does not fall back to what a trace says."""
     env.saved()
     folder_resume(env)
     (env.folder / fae.TRACE_DIR / "TRACE_DO-NOT-UPLOAD-pat_resume_Acme.md").write_text(
-        f"# Resume trace: Acme | Director\n\n**run_id:** `r1`\n**state:** {state}\n", encoding="utf-8")
+        "# Resume trace: Acme | Director\n\n**run_id:** `r1`\n**state:** tailored\n", encoding="utf-8")
+    (env.tmp / "resume.docx").unlink()
+    before = env.snapshot()
+    errors, results = env.run(fae.run_cover_letter, file_owner="pat")
+    assert results == [] and env.calls == [] and len(errors) == 1
+    assert errors[0].startswith("pat_resume_Acme.docx could not be checked against the master resume")
+    assert "Settings → Resume Path" in errors[0]
+    assert not fae.needs_another_action(errors[0])      # fixing the setting, then Retry, works
+    assert env.snapshot() == before
+
+
+def test_a_stale_master_copy_trace_does_not_refuse_an_edited_resume(env):
+    """The text decides, not the trace: a resume the owner edited after a
+    failed tailoring run still has a trace that says master-copy."""
+    env.saved()
+    folder_resume(env, "Edited by hand after the failed run.")
+    (env.folder / fae.TRACE_DIR / "TRACE_DO-NOT-UPLOAD-pat_resume_Acme.md").write_text(
+        "# Resume trace: Acme | Director\n\n**run_id:** `r1`\n**state:** master-copy\n", encoding="utf-8")
     env.answer("_call_cover_letter_api", LETTER)
     errors, results = env.run(fae.run_cover_letter, file_owner="pat")
-    assert bool(errors) is stops and bool(results) is not stops
-    assert ("_call_cover_letter_api" in env.calls) is not stops
+    assert errors == [] and len(results) == 1
 
 
 def test_letter_accepts_a_folder_resume_that_has_no_trace(env):

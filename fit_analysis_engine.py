@@ -2686,6 +2686,11 @@ MASTER_COPY_RESUME = ("Run Tailor Resume again. {name} has the same text as the 
                       "resume, so it is not a tailored resume. A tailoring run that does "
                       "not succeed publishes the master unchanged; its trace in _review "
                       "says why. The cover letter is never written from the master resume.")
+MASTER_NOT_COMPARED = ("{name} could not be checked against the master resume, so the cover "
+                       "letter was not written.\n\n{error}\n\nThe cover letter is never "
+                       "written from the master resume, and confirming that means comparing "
+                       "the two files. Check Settings → Resume Path, then run Write Cover "
+                       "Letter again.")
 RUN_ANOTHER_ACTION_FIRST = ("Run Fit Analysis first.", "Run Tailor Resume first.",
                             "Run Tailor Resume again.", BAD_FIT_RESULT)
 
@@ -2696,39 +2701,17 @@ def needs_another_action(message: str) -> bool:
     return str(message).startswith(RUN_ANOTHER_ACTION_FIRST)
 
 
-def _trace_state(trace_path: Path) -> str:
-    """The state line of a resume trace ("tailored", "partial" or "master-copy"),
-    or "" when there is no trace or it cannot be read."""
-    try:
-        for line in Path(trace_path).read_text(encoding="utf-8").splitlines()[:12]:
-            if line.startswith("**state:**"):
-                return line.split("**state:**", 1)[1].strip()
-    except (OSError, UnicodeDecodeError):
-        pass
-    return ""
-
-
-def _is_master_copy(text: str, folder_path: Path, name: str, resume_path: str) -> bool:
-    """True when the folder resume is the master under the upload name. A
-    tailoring run that fails publishes exactly that (state master-copy), and a
-    hand copy of the master is the same thing. The test is the text itself, so a
-    copy the owner has since edited counts as customized. Only when the master
-    cannot be read for comparison does the trace's recorded state decide."""
-    try:
-        master = extract_docx_text(_master_docx_path(resume_path))
-    except Exception:
-        trace = Path(folder_path) / TRACE_DIR / f"{TRACE_PREFIX}{name[:-len('.docx')]}.md"
-        return _trace_state(trace) == "master-copy"
-    return " ".join(text.split()) == " ".join(master.split())
-
-
 def _letter_resume(folder_path: Path, company: str, file_owner: str, resume_path: str,
                    _p) -> tuple[str, str]:
     """The resume the letter is written from: (text, file name). Always the
     upload-named resume in the folder, with the owner's Word edits (ADR-017
     Amendment 1). With none there, one that cannot be read, or one whose text
-    is the master's, the action stops and says so. The master is read here only
-    to make that comparison; its text never reaches the model."""
+    is the master's, the action stops and says so. A tailoring run that fails
+    publishes the master unchanged under the upload name, and a hand copy of
+    the master is the same thing; a copy the owner has since edited is
+    different text and counts as customized. The master is read here only to
+    make that comparison, and its text never reaches the model. If the master
+    cannot be read, the comparison cannot be made and the action stops."""
     name = upload_file_name("resume", company, file_owner)
     path = Path(folder_path) / name
     if not path.exists():
@@ -2748,7 +2731,11 @@ def _letter_resume(folder_path: Path, company: str, file_owner: str, resume_path
             "The master resume was not used in its place. Repair or remove the "
             "file, then run Write Cover Letter again."
         )
-    if _is_master_copy(text, folder_path, name, resume_path):
+    try:
+        master = extract_docx_text(_master_docx_path(resume_path))
+    except Exception as e:
+        raise RuntimeError(MASTER_NOT_COMPARED.format(name=name, error=f"{type(e).__name__}: {e}"))
+    if " ".join(text.split()) == " ".join(master.split()):
         raise RuntimeError(MASTER_COPY_RESUME.format(name=name))
     return text, name
 

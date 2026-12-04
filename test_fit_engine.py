@@ -218,6 +218,10 @@ def _folder_resume(folder, owner="pat"):
     doc = Document()
     doc.add_paragraph("Ran the migration for 7,500 properties.")
     doc.save(str(folder / fae.upload_file_name("resume", "Acme", owner)))
+    # The master .docx the letter action compares the folder resume with.
+    master = Document()
+    master.add_paragraph("Master resume text.")
+    master.save(str(folder.parent / "resume.docx"))
 
 
 def _run_with_stubs(tmp_path, monkeypatch, run, **stubs):
