@@ -1358,9 +1358,15 @@ Reviewed: commits `27ef081`, `06b5b0b` and `30d9836` (the warning mark: a run th
 
 **Closure: fail closed.** The trace fallback is removed. `_letter_resume()` reads the master `.docx`; if it cannot be read, the action stops before the credential is read with "{file} could not be checked against the master resume, so the cover letter was not written" and points to Settings → Resume Path. Retry is offered, since fixing the path makes the same action work. The trace is no longer consulted, so a stale trace cannot refuse an edited resume. This matches the owner's rule, which has no exception in it, and removes code.
 
-**Accepted limits, recorded so they are not rediscovered:**
+**Accepted limits (accepted by the owner, December 4, 2026):**
 
 - The comparison is against the current master. If the master is changed after a failed tailoring run, the older copy in the folder has different text and is accepted.
 - An edit that changes formatting only leaves the text identical, and the file is refused as a master copy.
 
 Suite after the closure: 485 passed (Linux build): two tests replace the three trace-fallback cases.
+
+**Contract wording (owner decision, December 4, 2026).** Gee confirmed the fail-closed change and kept one objection: the documents still promised that the letter is "never written from the master resume", which the comparison cannot guarantee for a copy of an earlier master. The owner was offered two courses: keep the stop and state the narrower contract, or bring back the master fallback with a notice. He chose to keep the stop and drop "never". The contract is:
+
+> Write Cover Letter needs a tailored resume in the opportunity folder. It stops when there is none, when the file cannot be read, when the master cannot be read for comparison, or when the file's text matches the master resume as currently configured.
+
+The sentence "The cover letter is never written from the master resume" is removed from the three on-screen messages and from the README. Amendment 1's title and text above are left as written on December 3; this paragraph is the current statement of the rule. Behavior is unchanged from `92e9813`.
