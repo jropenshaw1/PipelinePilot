@@ -21,6 +21,7 @@
 - **v1.7** (December 2, 2026) — ADR-017 (On-Demand Resume and Cover Letter; Interview Guide Removed)
 - **v1.7, amended** (December 3, 2026) — ADR-017 Amendment 1 (No Cover Letter From the Master Resume)
 - **v1.7, amended** (December 3, 2026) — ADR-018 (Document Dates Replace the Manual Checklist)
+- **v1.7, amended** (December 3, 2026) — ADR-017 / ADR-018 code review record and corrections
 
 ---
 
@@ -1309,3 +1310,39 @@ This supersedes the "master only if none exists" sentence of Decision 3 ("Resume
 - Tests: `test_document_dates.py` (six tests) covers present, absent, other names and owners, blank owner, missing folder, and that the desktop source no longer contains the checklist or "Mark Applied". Suite: 474 passed.
 - The window changes were compiled and read, not run, in the build environment. They need the owner's check on Windows.
 - Documentation: README, CHANGELOG, Data Dictionary v1.4 section 5.6.
+
+---
+
+## ADR-017 and ADR-018: Code Review Record and Corrections
+
+**Date:** December 3, 2026
+**Reviewed:** branch `adr-017-on-demand-steps` at `a4f8208` (ADR-017, Amendment 1, ADR-018, header alignment fix), from a five-file packet that embedded the complete engine and window files.
+**Reviewers:** Gee (OpenAI), Lexi on Gemini 4 Neon (Google), Grok (xAI). All three: APPROVE_WITH_CHANGES. Gee raised two blocking findings; Lexi four non-blocking and three notes; Grok one non-blocking and two notes. Every quote in the three replies was checked against the commits and matches.
+**Status:** corrections implemented; confirmation of the two blocking fixes requested from Gee and Grok (Lexi is not available again this week).
+
+### Blocking findings and what changed
+
+1. **A fit run could finish without a summary (Gee).** `save_replacing()` wraps the staging write and the replace in one handler, and the fit run treated any `PermissionError` from either as "open in Word". A refused staging write on a first run would have recorded the score with no summary on disk. **Change:** `OutputNotReplaced` carries `locked`, set by `save_replacing()` only when the new file was written, the replace was refused with `PermissionError`, and an earlier file exists. `run_fit_analysis()` continues with a warning only when `locked` is true; every other failure stops the run with the partial-output message. `save_replacing()`'s behavior for its other callers is unchanged.
+   Not adopted from the finding: narrowing the test to a Windows sharing violation (error 32). Replacing a file that another program holds open is reported by Windows as access denied in the common case, so that narrowing could turn the real Word case into a hard stop. This cannot be exercised in the Linux build environment; it is the owner's manual check (open the fit summary in Word, run Fit Analysis, expect a warning and a completed run).
+2. **The letter could still be written from the master (Gee).** A tailoring run that does not succeed publishes the master unchanged under the upload name (state `master-copy`), and `_letter_resume()` accepted any readable file with that name. **Change:** after reading the folder resume, `_letter_resume()` compares its text with the master `.docx` text (whitespace-normalized). Equal text stops the action before the credential is read, with "Run Tailor Resume again. {file} has the same text as the master resume...". A copy the owner has since edited is different text and is accepted, as is a resume placed by hand. When the master cannot be read for the comparison, the trace's recorded state decides (`master-copy` stops).
+   This corrects Amendment 1, Decision 3: Write Cover Letter does read the master, for this comparison and for the document Author property. The master's text is never sent to the model.
+
+### Non-blocking findings
+
+- **Contradictory partial-output message (Lexi NB-3, Gee 3):** with a locked summary and a failed database update, the message no longer says "The files are current"; it says the summary was not replaced.
+- **Retry on a damaged saved result (Lexi NB-4, Gee 4):** `needs_another_action()` now covers `BAD_FIT_RESULT` and the master-copy stop. Gee's preference for a structured error reason over matching message text is not adopted in this change: the four messages are constants defined beside the function and covered by a test.
+- **Stale text (Lexi NB-1, Grok F1, Gee 5):** "(the master when there is none)" removed from CHANGELOG and from the engine header comment.
+- **CHANGELOG grouping (Lexi NB-2, Gee 5):** the Fixed heading no longer sits above feature entries.
+- **`upload_file_dates()` (Lexi Note-1, Gee 6):** `AttributeError` and `OverflowError` are caught per file, so one unreadable timestamp does not hide the other file's date.
+
+### Noted, not changed
+
+- **Detail window date color (Lexi Note-2):** the detail window shows both dates in the normal text color on one line. ADR-018 Decision 2's "success color" applies to the two lists.
+- **Minimum window width (Lexi Note-3):** the opportunity list's columns total about 854 pixels; at the minimum window size (1024 by 700) the content area is narrower than that. Not checked on Windows at that size.
+- **Source-text tests (Gee 6, Grok F3):** they cannot detect swapped widths, clipped labels or lost click behavior. The owner's manual Windows checks cover those.
+- **D-3 (Grok, Lexi):** both answered that the `PermissionError` cause test was right. Gee's first finding shows it was not sufficient; see above.
+- **Data dictionary file name (Gee 5):** the dictionary still lists the fit summary as `fit_analysis.docx`; the code writes `FitAnalysis_{Company}.docx`. Not part of this change.
+
+### Tests
+
+Eleven tests added or changed in `test_on_demand_actions.py`: a first summary that cannot be staged, a refused staging write with an earlier summary present, a refused replace with no earlier summary, a locked summary followed by a database failure, tailoring that falls back to the master followed by the letter (stops; then accepted after a hand edit), a hand copy of the master, the trace-state fallback, a folder resume with no trace, and the Retry rule. Each new stop was checked by reverting the fix and seeing the tests fail. Suite: 485 passed (Linux build). Not yet run on Windows.
