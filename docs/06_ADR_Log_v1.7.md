@@ -1318,13 +1318,13 @@ This supersedes the "master only if none exists" sentence of Decision 3 ("Resume
 **Date:** December 3, 2026
 **Reviewed:** branch `adr-017-on-demand-steps` at `a4f8208` (ADR-017, Amendment 1, ADR-018, header alignment fix), from a five-file packet that embedded the complete engine and window files.
 **Reviewers:** Gee (OpenAI), Lexi on Gemini 4 Neon (Google), Grok (xAI). All three: APPROVE_WITH_CHANGES. Gee raised two blocking findings; Lexi four non-blocking and three notes; Grok one non-blocking and two notes. Every quote in the three replies was checked against the commits and matches.
-**Status:** corrections implemented; confirmation of the two blocking fixes requested from Gee and Grok (Lexi is not available again this week).
+**Status:** corrections implemented and confirmed. Confirmation round, December 4, 2026: Grok CONFIRM, Lexi CONFIRM, Gee CONFIRM on four of five items and OBJECT on the master-copy fallback, which was then removed (see Confirmation Round below).
 
 ### Blocking findings and what changed
 
 1. **A fit run could finish without a summary (Gee).** `save_replacing()` wraps the staging write and the replace in one handler, and the fit run treated any `PermissionError` from either as "open in Word". A refused staging write on a first run would have recorded the score with no summary on disk. **Change:** `OutputNotReplaced` carries `locked`, set by `save_replacing()` only when the new file was written, the replace was refused with `PermissionError`, and an earlier file exists. `run_fit_analysis()` continues with a warning only when `locked` is true; every other failure stops the run with the partial-output message. `save_replacing()`'s behavior for its other callers is unchanged.
    Not adopted from the finding: narrowing the test to a Windows sharing violation (error 32). Replacing a file that another program holds open is reported by Windows as access denied in the common case, so that narrowing could turn the real Word case into a hard stop. This cannot be exercised in the Linux build environment; it is the owner's manual check (open the fit summary in Word, run Fit Analysis, expect a warning and a completed run).
-2. **The letter could still be written from the master (Gee).** A tailoring run that does not succeed publishes the master unchanged under the upload name (state `master-copy`), and `_letter_resume()` accepted any readable file with that name. **Change:** after reading the folder resume, `_letter_resume()` compares its text with the master `.docx` text (whitespace-normalized). Equal text stops the action before the credential is read, with "Run Tailor Resume again. {file} has the same text as the master resume...". A copy the owner has since edited is different text and is accepted, as is a resume placed by hand. When the master cannot be read for the comparison, the trace's recorded state decides (`master-copy` stops).
+2. **The letter could still be written from the master (Gee).** A tailoring run that does not succeed publishes the master unchanged under the upload name (state `master-copy`), and `_letter_resume()` accepted any readable file with that name. **Change:** after reading the folder resume, `_letter_resume()` compares its text with the master `.docx` text (whitespace-normalized). Equal text stops the action before the credential is read, with "Run Tailor Resume again. {file} has the same text as the master resume...". A copy the owner has since edited is different text and is accepted, as is a resume placed by hand. When the master cannot be read for the comparison, the action stops (changed in the confirmation round; the first correction let the trace's recorded state decide).
    This corrects Amendment 1, Decision 3: Write Cover Letter does read the master, for this comparison and for the document Author property. The master's text is never sent to the model.
 
 ### Non-blocking findings
@@ -1345,4 +1345,22 @@ This supersedes the "master only if none exists" sentence of Decision 3 ("Resume
 
 ### Tests
 
-Eleven tests added or changed in `test_on_demand_actions.py`: a first summary that cannot be staged, a refused staging write with an earlier summary present, a refused replace with no earlier summary, a locked summary followed by a database failure, tailoring that falls back to the master followed by the letter (stops; then accepted after a hand edit), a hand copy of the master, the trace-state fallback, a folder resume with no trace, and the Retry rule. Each new stop was checked by reverting the fix and seeing the tests fail. Suite: 485 passed (Linux build). Not yet run on Windows.
+Eleven tests added or changed in `test_on_demand_actions.py`: a first summary that cannot be staged, a refused staging write with an earlier summary present, a refused replace with no earlier summary, a locked summary followed by a database failure, tailoring that falls back to the master followed by the letter (stops; then accepted after a hand edit), a hand copy of the master, an unreadable master, a stale trace beside an edited resume, a folder resume with no trace, and the Retry rule. Each new stop was checked by reverting the fix and seeing the tests fail. Suite: 485 passed (Linux build). Not yet run on Windows.
+
+### Confirmation Round (December 4, 2026)
+
+Reviewed: commits `27ef081`, `06b5b0b` and `30d9836` (the warning mark: a run that finishes with a warning marks its output stage with a warning symbol, not a check). Windows at `30d9836`: 486 passed; Word-lock and warning-mark checks done by hand by the owner.
+
+- **Word lock, settled by evidence.** With the fit summary open in Word, the replace failed with `[WinError 5] Access is denied`, the run completed with the warning and the previous summary was kept. Gee withdrew the recommendation to restrict the rule to error 32.
+- **Grok:** CONFIRM on all five items; no concern on the warning mark.
+- **Lexi (Gemini 4 Neon):** CONFIRM on all five items; no concern on the warning mark. Named three residual cases as acceptable: a copy of an earlier master after the master changes, an edit made while the master is unreadable, and formatting-only edits with identical text.
+- **Gee:** CONFIRM on items 1, 2, 4 and 5. OBJECT on item 3: the trace-state fallback let an unchanged master copy through when the master was unreadable and the trace was absent, unreadable or said something else, and a stale `master-copy` trace could refuse a customized resume. Gee asked for one of two closures: fail closed, or record the fallback as an accepted exception to Amendment 1.
+
+**Closure: fail closed.** The trace fallback is removed. `_letter_resume()` reads the master `.docx`; if it cannot be read, the action stops before the credential is read with "{file} could not be checked against the master resume, so the cover letter was not written" and points to Settings → Resume Path. Retry is offered, since fixing the path makes the same action work. The trace is no longer consulted, so a stale trace cannot refuse an edited resume. This matches the owner's rule, which has no exception in it, and removes code.
+
+**Accepted limits, recorded so they are not rediscovered:**
+
+- The comparison is against the current master. If the master is changed after a failed tailoring run, the older copy in the folder has different text and is accepted.
+- An edit that changes formatting only leaves the text identical, and the file is refused as a master copy.
+
+Suite after the closure: 485 passed (Linux build): two tests replace the three trace-fallback cases.
