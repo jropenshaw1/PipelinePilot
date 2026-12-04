@@ -2755,7 +2755,7 @@ class AnalysisProgressDialog(ctk.CTkToplevel):
         self.after(0, _update)
 
     def _set_card_state(self, stage_id: str, state: str):
-        """Update a stage card's visual state: pending, active, complete, or stopped."""
+        """Update a stage card's visual state: pending, active, complete, warning, or stopped."""
         card_info = self._stage_cards.get(stage_id)
         if not card_info or card_info["state"] == state:
             return
@@ -2775,6 +2775,11 @@ class AnalysisProgressDialog(ctk.CTkToplevel):
             card_info["icon"].configure(text="\u2713", text_color=C_SUCCESS)
             card_info["name"].configure(text_color=C_SUCCESS)
             card_info["sub"].configure(text_color=C_MUTED)
+        elif state == "warning":
+            card_info["card"].configure(fg_color=C_CARD)
+            card_info["icon"].configure(text="\u26A0", text_color=C_WARNING)
+            card_info["name"].configure(text_color=C_WARNING)
+            card_info["sub"].configure(text_color=C_MUTED)
         elif state == "stopped":
             card_info["card"].configure(fg_color=C_CARD)
             card_info["icon"].configure(text="\u2715", text_color=C_ACCENT)
@@ -2791,6 +2796,8 @@ class AnalysisProgressDialog(ctk.CTkToplevel):
             self._detail_var.set("")
             warnings = result.get("warnings") or []
             if warnings:  # ADR-015 Amendment 6: a file left in place is never shown as all green
+                # Every warning is about the action's output file, which is its last stage.
+                self._set_card_state(self._stages[-1][0], "warning")
                 self._step_var.set(self._words["done_warn"])
                 self._error_var.set("\n".join(warnings))
                 self._error_lbl.pack(anchor="w", pady=(14, 8))

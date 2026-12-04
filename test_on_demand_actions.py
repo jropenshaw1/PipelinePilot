@@ -714,3 +714,16 @@ def test_progress_only_reports_stages_the_action_declares(env, action, stages):
     declared = [s[0] for s in stages]
     assert [s for s in dict.fromkeys(seen) if s != "complete"] == declared
     assert seen[-1] == "complete"
+
+
+def test_a_run_with_warnings_marks_its_output_stage_as_a_warning():
+    """Owner's manual run, December 3, 2026: with the fit summary open in Word
+    the run warned correctly but the Fit Summary card still showed a check mark.
+    The window marks the action's last stage, so the last stage of each action
+    must be the one that writes its output file."""
+    assert fae.FIT_STAGES[-1][0] == "fit_summary"
+    assert fae.RESUME_STAGES[-1][0] == "resume"
+    assert fae.COVER_LETTER_STAGES[-1][0] == "cover_letter"
+    source = (Path(__file__).parent / "pipelinepilot.py").read_text(encoding="utf-8")
+    assert 'self._set_card_state(self._stages[-1][0], "warning")' in source
+    assert 'elif state == "warning":' in source
