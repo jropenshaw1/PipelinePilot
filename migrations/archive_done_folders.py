@@ -28,6 +28,7 @@ import os
 import re
 import shutil
 import sqlite3
+import time
 import subprocess
 import sys
 from datetime import datetime
@@ -83,11 +84,28 @@ def run_backup() -> str:
 
 # ── Manifest ─────────────────────────────────────────────────
 
+REPLACE_ATTEMPTS = 6
+REPLACE_WAIT_SECONDS = 0.1
+
+
 def write_manifest(path: Path, manifest: dict) -> None:
-    """Atomic rewrite: write beside, then replace."""
+    """Atomic rewrite: write beside, then replace.
+
+    The manifest is rewritten after every item, so the file being replaced was
+    written a moment earlier. On Windows a sync client or virus scanner can
+    still be holding it, and the replace is refused with access denied. That
+    clears by itself, so the replace is tried again a few times before the
+    error is allowed out."""
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    for attempt in range(1, REPLACE_ATTEMPTS + 1):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == REPLACE_ATTEMPTS:
+                raise
+            time.sleep(REPLACE_WAIT_SECONDS)
 
 
 def read_manifest(path: str) -> tuple[Path, dict]:

@@ -167,3 +167,42 @@ def test_migration_touches_no_other_column(mig):
     after = dict(database.get_opportunity(db, "A_DirIT"))
     before["archived"] = 1
     assert after == before
+
+
+def _refuse_replace(m, monkeypatch, times):
+    """os.replace as the migration sees it: access denied `times` times, then real."""
+    real, calls = m.os.replace, []
+
+    def replace(src, dst):
+        calls.append(1)
+        if len(calls) <= times:
+            raise PermissionError(5, "Access is denied")
+        real(src, dst)
+    monkeypatch.setattr(m.os, "replace", replace)
+    monkeypatch.setattr(m, "REPLACE_WAIT_SECONDS", 0)
+    return calls
+
+
+def test_manifest_replace_is_retried_when_briefly_refused(mig, monkeypatch, tmp_path):
+    """Windows, December 3 and 4, 2026: the suite failed three times with
+    WinError 5 on this replace, when something still held the manifest that had
+    just been written. The refusal clears by itself."""
+    m = mig[0]
+    path = tmp_path / "archive_manifest_x.json"
+    m.write_manifest(path, {"items": [1]})
+    calls = _refuse_replace(m, monkeypatch, times=3)
+    m.write_manifest(path, {"items": [1, 2]})
+    assert len(calls) == 4
+    assert json.loads(path.read_text(encoding="utf-8")) == {"items": [1, 2]}
+    assert not path.with_name(path.name + ".tmp").exists()
+
+
+def test_manifest_replace_that_stays_refused_raises(mig, monkeypatch, tmp_path):
+    m = mig[0]
+    path = tmp_path / "archive_manifest_x.json"
+    m.write_manifest(path, {"items": [1]})
+    calls = _refuse_replace(m, monkeypatch, times=99)
+    with pytest.raises(PermissionError):
+        m.write_manifest(path, {"items": [1, 2]})
+    assert len(calls) == m.REPLACE_ATTEMPTS
+    assert json.loads(path.read_text(encoding="utf-8")) == {"items": [1]}     # earlier manifest intact
