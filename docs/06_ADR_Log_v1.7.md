@@ -22,6 +22,7 @@
 - **v1.7, amended** (December 3, 2026) — ADR-017 Amendment 1 (No Cover Letter From the Master Resume)
 - **v1.7, amended** (December 3, 2026) — ADR-018 (Document Dates Replace the Manual Checklist)
 - **v1.7, amended** (December 3, 2026) — ADR-017 / ADR-018 code review record and corrections
+- **v1.7, amended** (December 9, 2026) — ADR-013 Operational Note (`dcli` through WSL on Windows with Smart App Control)
 
 ---
 
@@ -602,6 +603,28 @@ This change touches no database schema and no opportunity folders, but backup an
 ### Review
 
 Reviewed under Jonathan's multi-model review gate before acceptance: Claude (author), Gee (ChatGPT) in three rounds, Mini (Gemini) on design and code, and Lexi (Perplexity) as a fact-check of the external dcli, SQLite, Windows and OneDrive assumptions. All three reviewers returned APPROVE_WITH_CHANGES. Every blocking finding was fixed before acceptance, including two defects in the backup/restore tool found by the fact-check (a failed replace could strand the live WAL file; a failed process check let a restore proceed). Two suggestions were declined for simplicity: reading the Claude Desktop config to identify the MCP server (restore refuses whenever Claude Desktop runs), and having the unlock window report its own visibility (verified in Phase 1, with a fallback).
+
+### Operational Note (December 9, 2026): `dcli` Through WSL on Windows
+
+**Status:** Recorded by the owner on December 9, 2026. Deployment change only: no PipelinePilot code changed, so it has not been through the review gate. The decision above is unchanged.
+
+**What happened.** On a Windows machine with **Smart App Control** turned on, the Windows build of `dcli` stopped starting: `An Application Control policy has blocked this file.` `dcli.exe` itself is Authenticode-signed by Dashlane, but on every run it unpacks native Node modules (`argon2`, `clipboard`, `keyring`, `better-sqlite3`) into `%USERPROFILE%\.cache\pkg\` and those files are unsigned. Smart App Control judges each file by its own signature and cloud reputation, and it cannot exempt a single app. The block came and went with that reputation: the modules ran for weeks, then `argon2` was blocked on November 20 and `clipboard` on December 9, 2026. Dashlane tracks the problem as [dashlane-cli#411](https://github.com/Dashlane/dashlane-cli/issues/411) (open, no response at the time of writing). The newest Windows release then, v6.2649.1, did not start at all (missing `playwright-core\browsers.json`), so no Windows build fixed it.
+
+**What changed.** PipelinePilot now runs the **Linux** build of `dcli` inside WSL (Ubuntu), where Smart App Control does not apply:
+
+- The Linux `dcli` (v6.2642.0, SHA-256 checked against the GitHub release) is installed in the WSL user's `~/.local/bin`.
+- A two-line wrapper, `dcli-wsl.cmd`, runs `wsl.exe -d Ubuntu --exec <path-to-linux-dcli> %*`. The existing `dcli_path` setting points to it. A `dcli.cmd` with the same line lets a plain `dcli` in a terminal use it too.
+- WSL `dcli` is a separate Dashlane device: it is registered and logged in once with `dcli sync`, as in the README.
+- **Keep WSL running.** Ubuntu has no OS keychain, so `dcli` keeps the unlocked vault key in Linux kernel memory. WSL stops the distribution about 60 seconds after its last process exits, which wipes that memory and re-locks the vault, so every operation would hit the unlock window. A logon scheduled task runs `conhost.exe --headless wsl.exe -d Ubuntu --exec sleep infinity` to keep Ubuntu up. The vault is unlocked once per Windows logon (`dcli sync` or the unlock window) and stays unlocked until sign-out or reboot.
+
+**How this fits the decision above.**
+
+- Every rule in the state table, the access log, the clean child environment, account binding and read-by-ID is unchanged and verified through the wrapper: cold start of WSL plus `dcli status` took 2.7 seconds (limit 10), `status` output parses, a locked read fails non-zero with an empty stdout, and Test vault access and both secret reads succeeded. `test_vault.py`: 43 passed.
+- No second secret store is added (Rejected Alternatives, Credential Manager / `keyring`). The unlocked key lives only in memory for the logon session, which is close to the Windows build's behavior.
+- **Turning off Smart App Control** was the other fix considered. It was rejected to keep the protection on: it removes a protection layer for every program, and on some Windows builds it cannot be turned back on without resetting Windows.
+- **Running `dcli` in a Docker container** was rejected: Docker Desktop also runs on WSL, so a container has the same missing keychain and must also stay running, and starting Docker Desktop takes longer than the 10-second `dcli` timeout.
+
+**Backout.** When Dashlane signs the bundled modules (#411), install the Windows build again, set `dcli_path` back to `dcli` or its full path, and remove the wrapper and the logon task.
 
 ---
 

@@ -328,9 +328,34 @@ Configure these non-secret fields in PipelinePilot Settings:
 - `agent_vault_account` -- Dashlane agent-vault login
 - `ob_key_vault_id` -- Dashlane item ID for the OpenBrain credential
 - `anthropic_key_vault_id` -- Dashlane item ID for the Anthropic credential
-- `dcli_path` -- optional full path to `dcli.exe`; leave blank to use `PATH`
+- `dcli_path` -- optional full path to `dcli.exe` or a wrapper script (see Smart App Control below); leave blank to use `PATH`
 
 "Test vault access" reads and displays item titles only. It never displays or stores the credential values.
+
+#### If Windows blocks `dcli` (Smart App Control)
+
+With Windows **Smart App Control** turned on, the Windows build of `dcli` can fail on every command with `An Application Control policy has blocked this file.` and a path under `%USERPROFILE%\.cache\pkg\` ending in `.node`. `dcli.exe` is signed, but the native modules it unpacks on each run are not, and Smart App Control blocks them ([dashlane-cli#411](https://github.com/Dashlane/dashlane-cli/issues/411)). Run the Linux build in WSL instead. PipelinePilot needs no code change, only the `dcli_path` setting:
+
+1. In a WSL Ubuntu shell, download `dcli-linux-x64` from the [dcli releases](https://github.com/Dashlane/dashlane-cli/releases), check its SHA-256 against the release, save it as `~/.local/bin/dcli`, and `chmod 755` it.
+2. Create a wrapper such as `dcli-wsl.cmd` in a folder you control:
+
+   ```bat
+   @echo off
+   wsl.exe -d Ubuntu --exec /home/<wsl-user>/.local/bin/dcli %*
+   exit /b %ERRORLEVEL%
+   ```
+
+   Set `dcli_path` in Settings to the wrapper's full path. Optionally save the same file as `dcli.cmd` in a folder on `PATH` so a plain `dcli` in a terminal uses it.
+3. Run `<wrapper> sync` once to register WSL as a new Dashlane device and log in.
+4. Keep WSL running. Ubuntu has no keychain, so `dcli` keeps the unlocked vault in memory, and WSL stops Ubuntu about a minute after its last command, which locks the vault again. Add a Task Scheduler task that runs at logon:
+
+   ```text
+   conhost.exe --headless wsl.exe -d Ubuntu --exec sleep infinity
+   ```
+
+   Set it to run only when you are logged on, with no time limit. You then unlock once per logon (`dcli sync`, or the unlock window) and stay unlocked until you sign out.
+
+Background and alternatives considered: ADR-013, Operational Note (December 9, 2026).
 
 ### OpenBrain Integration (Optional)
 
