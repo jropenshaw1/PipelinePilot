@@ -6,7 +6,9 @@ to Claude Desktop. It is a thin wrapper around `database.py`, `config.py`, and
 
 ## Install and configure
 
-Install the project dependencies, including the MCP SDK:
+Install the project dependencies, including the MCP SDK. The server needs the
+mcp 2.x Python SDK (`requirements.txt` pins `mcp>=2,<3`); it is built on the
+SDK's `MCPServer` class, and mcp 1.x will not run it (ADR-019):
 
 ```powershell
 pip install -r requirements.txt

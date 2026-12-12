@@ -1,7 +1,7 @@
 # PipelinePilot MCP Server — Product Requirements Document
 
-**Version:** 1.5  
-**Date:** October 28, 2026  
+**Version:** 1.6  
+**Date:** December 12, 2026  
 **Author:** Jonathan Openshaw  
 **Drafter:** Claude (Anthropic)  
 **Status:** Implemented
@@ -13,6 +13,7 @@
 - **v1.3** — Post-implementation corrections. Tool count corrected from 16 to 15 in §11 (arithmetic error in the Definition of Done; the §6 table was always correct). Replaced the §9.3 log format example with output actually captured from the SQLite trace callback. Noted scenario 17's deferred live verification.
 - **v1.4** — Schema change: added `posting_status_log` column (ADR-009). `pipi_log_still_posted` writes to `posting_status_log` instead of `action_items`. `pipi_close_opportunity` drops `ghosted` boolean parameter; "Ghosted" added as terminal status (ADR-009). Follow-up dates snap to next Monday, initial offset driven by config at 14 days (ADR-010). `pipi_query_pipeline` accepts multi-select `status_filter` (ADR-011). Resolved §7.3 known inconsistency.
 - **v1.5** — Status model v2 and archive on Done (ADR-014). Ten statuses; Offer no longer terminal. A change to a Done status through `pipi_update_status` or `pipi_close_opportunity` moves the opportunity folder to the archive root and sets `archived` (§7.5). `pipi_archive_opportunity` is Done-only. Archived records refuse active statuses. Dashboard counts by status include archived rows (ADR-014 Amendment 1). §8 narrowed: errors may name paths under the job search and archive roots. Scenarios 31–40 added.
+- **v1.6** — SDK port (ADR-019). The server runs on the mcp 2.x Python SDK: `MCPServer` replaces `FastMCP`, which mcp 2.x removed. Dependency pinned to `mcp>=2,<3` (§5.2). Tools, parameters, results, validation and logging are unchanged.
 
 ---
 
@@ -108,7 +109,7 @@ PipelinePilot/
 
 ### 5.2 Dependencies
 
-- `mcp` — Anthropic's MCP Python SDK, declared in `requirements.txt` as `mcp>=1.0.0`
+- `mcp` — the MCP Python SDK, 2.x line, declared in `requirements.txt` as `mcp>=2,<3`; the server is built on its `MCPServer` class (ADR-019)
 - `sqlite3` — Standard library
 - All existing PipelinePilot dependencies
 

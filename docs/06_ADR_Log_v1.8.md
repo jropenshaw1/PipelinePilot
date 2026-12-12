@@ -1,7 +1,7 @@
 # PipelinePilot — Architecture Decision Records (ADRs)
 
-**Version:** 1.7
-**Date:** December 2, 2026
+**Version:** 1.8
+**Date:** December 12, 2026
 **Author:** Jonathan Openshaw
 **Standard:** Michael Nygard ADR Format
 **Status:** Approved
@@ -23,6 +23,7 @@
 - **v1.7, amended** (December 3, 2026) — ADR-018 (Document Dates Replace the Manual Checklist)
 - **v1.7, amended** (December 3, 2026) — ADR-017 / ADR-018 code review record and corrections
 - **v1.7, amended** (December 9, 2026) — ADR-013 Operational Note (`dcli` through WSL on Windows with Smart App Control)
+- **v1.8** (December 12, 2026) — ADR-019 (MCP Server on the mcp 2.x SDK)
 
 ---
 
@@ -1395,3 +1396,58 @@ Suite after the closure: 485 passed (Linux build): two tests replace the three t
 The sentence "The cover letter is never written from the master resume" is removed from the three on-screen messages and from the README. Amendment 1's title and text above are left as written on December 3; this paragraph is the current statement of the rule. Behavior is unchanged from `92e9813`.
 
 **Gee, closure 2 (December 4, 2026): CONFIRM.** The remaining master-copy objection is closed by the narrower contract and the owner's acceptance of its limit. Gee's note for the record: different text does not prove actual tailoring; that is the acknowledged, owner-accepted limitation. With this, all three reviewers have confirmed the branch as merged: Gee (OpenAI), Lexi on Gemini 4 Neon (Google) and Grok (xAI). Windows at `e5bb2bf`: 485 passed.
+
+---
+
+## ADR-019: MCP Server on the mcp 2.x SDK
+
+**Date:** December 12, 2026
+**Status:** Accepted (Jonathan Openshaw, December 12, 2026). Implemented December 12, 2026 on branch `adr-019-mcp-2x`; see Implementation Notes. Code review pending.
+**Amends:** none. Touches only the MCP server's SDK import, the dependency pin, one new test and the documents.
+
+### Context
+
+1. **The MCP server cannot start on the owner's machine.** The owner has `mcp` 2.0.0 installed. `requirements.txt` pinned `mcp>=1.0.0,<2`, and `mcp_server/server.py` imported `from mcp.server.fastmcp import FastMCP`. In mcp 2.x that module raises `ModuleNotFoundError` on import, with the SDK's own message that FastMCP was renamed to `MCPServer`. Found December 3, 2026; since then Claude Desktop has reached the pipeline only by opening the database directly, outside the server's validation and SQL logging.
+2. **The rename is the only change the server needs.** In mcp 2.x, `MCPServer(name)`, the `@server.tool()` decorator and `server.run(transport="stdio")` have the same shape the server already uses. `mcp_server/tools.py` does not import the SDK.
+3. **Evidence gathered before the decision (Linux, not the owner's machine).**
+   - December 3, mcp 2.0.0: with the two lines changed, an mcp 2.0.0 client initialized a session over stdio and listed all 15 `pipi_` tools; `pipi_get_dashboard` returned the server's own JSON.
+   - December 12, mcp 2.3.0 (the current release), against a disposable database through `PIPI_MCP_DB_PATH`: all 15 tools listed; `pipi_get_dashboard`, `pipi_get_opportunity`, `pipi_query_pipeline` (with and without a list `status_filter`), `pipi_search_opportunities` and `pipi_update_followup` (valid and invalid date) returned results.
+   - The same calls against the unchanged code on mcp 1.30.0 gave identical results: same tool list, no output schema on any tool, no structured content, one text block per returned row, an empty list as zero content blocks, and errors as the server's own `{"error": ...}` JSON with `isError` false.
+   - An mcp 1.30.0 client, which still sends the older `initialize` handshake, worked against the ported server with the same results. The port therefore works with Claude Desktop whichever protocol version Desktop speaks.
+4. **Where the protocol is going (published sources, December 12, 2026).** The current specification is 2026-07-28, which made the protocol stateless and deprecated Roots, Sampling, Logging and the HTTP+SSE transport, with a minimum twelve-month deprecation window. Revisions now ship each March and September; the next targets 2027-03-30. The roadmap of August 22, 2026 plans "HTTP over stdio" for local servers and a redesign of the `tools/call` result shape. The Python SDK 2.x is the stable line for the current specification, and its documentation imports `MCPServer` from `mcp.server`. The server already logs to stderr, which the specification recommends in place of the deprecated Logging feature.
+5. **Owner decisions.** December 3: port only, the smallest working version; no auto-retry after a database unlock (the October 15 F2 item) in this change; no downgrade to mcp 1.30.0 as a stopgap. December 12: this ADR changes no database or backend; cloud access to the pipeline is a separate ADR (workstream `pipi-cloud-snapshot`); changes to the OpenBrain MCP server are a separate ADR.
+
+### Decision
+
+1. **Port the import.** In `mcp_server/server.py`, `from mcp.server.fastmcp import FastMCP` becomes `from mcp.server import MCPServer` (the form the SDK documentation uses; `mcp.server.mcpserver.MCPServer` is the same class), and `mcp = FastMCP("PipelinePilot")` becomes `mcp = MCPServer("PipelinePilot")`. Tool names, signatures, docstrings and return values are unchanged. `mcp_server/tools.py` is unchanged.
+2. **Pin the major version.** `requirements.txt`: `mcp>=1.0.0,<2` becomes `mcp>=2,<3`. A future mcp 3.x is a deliberate decision, not a silent upgrade.
+3. **One test that starts the real server.** New `test_mcp_server.py` builds a disposable database under pytest's `tmp_path`, starts `mcp_server/server.py` as a subprocess over stdio with `PIPI_MCP_DB_PATH` pointing at it, and with the SDK's own stdio client asserts that the 15 expected tool names are listed and that `pipi_get_dashboard` returns the dashboard keys. It runs the client with `asyncio.run()` inside a plain test function, so no pytest async plugin is needed.
+4. **Documentation.** `mcp_server/README.md` states the SDK requirement. MCP PRD v1.5 becomes v1.6 (§5.2 dependency line, change log). CHANGELOG `[Unreleased]` gains a Fixed entry. This log becomes v1.8.
+5. **Reconnect Claude Desktop.** After the branch is merged and the owner has run the suite on Windows, the owner re-adds the `pipelinepilot` entry to Claude Desktop's MCP configuration (README entry unchanged), restarts Claude Desktop and calls one read tool and one write tool. The "no new connectors" freeze ended December 3, 2026.
+
+### Alternatives Considered
+
+- **Pin mcp<2 and downgrade the owner's install.** Rejected by the owner on October 15 and December 3, 2026: it works today and has to be undone by this port later.
+- **Support both 1.x and 2.x with a guarded import.** Rejected: a code path for a version the project no longer installs, and a pin spanning two majors.
+- **Combine the port with database or cloud changes.** Rejected by the owner on December 12, 2026: a failure could not be attributed to one change.
+- **Adopt mcp 2.x features now** (structured output, tool annotations, another transport). Rejected for this change: each alters what clients receive, and the roadmap is redesigning the tool result shape. Candidates for a later ADR once that settles.
+- **The standalone FastMCP framework built on SDK 2.x.** Not needed: it adds middleware, proxying and auth providers that a single-user local server does not use.
+
+### Consequences
+
+- `mcp_server/server.py`: two lines. `requirements.txt`: one line. New `test_mcp_server.py`. `mcp_server/README.md`, MCP PRD v1.6, CHANGELOG and this log.
+- The owner's installed mcp 2.0.0 satisfies the new pin; `pip install -r requirements.txt` would also accept 2.3.0. The SDK requires Python 3.10 or later.
+- mcp 2.x brings new transitive dependencies (for example `mcp-types` and `httpx2`); they install with the SDK.
+- Nothing changes for the desktop app, the database, `ob_bridge.py`, or `tools/pp_backup_restore.py`, which detects the server process by its command line.
+- The new test starts a subprocess and takes about two seconds; it is the only test that runs the server end to end.
+- Still open and not part of this ADR: auto-retry after a database unlock (F2), the MCP PRD scenario 39 test, and any adoption of mcp 2.x features.
+
+### Implementation Notes
+
+Implemented December 12, 2026 on branch `adr-019-mcp-2x`: `b02db20` (fix: import, pin, test) and the docs commit that carries this ADR. Built as written, with one addition:
+
+- **The test isolates the configuration file.** A subprocess does not inherit the `conftest.py` fixture that points `config.CONFIG_PATH` at a missing file, so `server.py` would read the real `pipelinepilot.config`. The test starts the server through a short `python -c` launcher that sets `config.CONFIG_PATH` to a path under `tmp_path` that does not exist and then runs `server.py` as `__main__` with `runpy`. The server code itself is unchanged; the test also asserts that the configuration path was never created.
+
+**Tests (Linux build):** 488 passed on mcp 2.0.0 and on mcp 2.3.0 (487 before the change, plus the new test). The new test fails on mcp 1.30.0 with `ImportError: cannot import name 'MCPServer' from 'mcp.server'`, as intended. Not yet run on Windows; Claude Desktop not yet reconnected.
+
+**Verification still to do:** the owner runs `python -m pytest -q` on Windows; after the merge, re-adds the Claude Desktop entry, calls `pipi_get_dashboard` and one write on a real opportunity of his choice, and confirms it in the desktop app. Code review by Gee and Lexi on the ADR, the diff and the test output. Counted as Verified after three later real uses with no recurrence.
