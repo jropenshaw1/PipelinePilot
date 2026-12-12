@@ -12,7 +12,7 @@ if str(REPOSITORY_ROOT) not in sys.path:
 
 import database
 from config import load_config
-from mcp.server.fastmcp import FastMCP
+from mcp.server import MCPServer
 from mcp_server.tools import PipelinePilotTools
 
 
@@ -27,7 +27,7 @@ def _create_tools() -> PipelinePilotTools:
 
 
 tools = _create_tools()
-mcp = FastMCP("PipelinePilot")
+mcp = MCPServer("PipelinePilot")
 
 
 @mcp.tool()
