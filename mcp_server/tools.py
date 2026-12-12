@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+import threading
 import time
 from datetime import date
 from pathlib import Path
@@ -39,6 +40,12 @@ INTERVIEW_TYPES = (
 )
 
 T = TypeVar("T")
+
+# mcp 2.x runs synchronous tools on worker threads, so tool calls can overlap
+# (ADR-019). pipi_run_ob_import swaps the process-wide sqlite3.connect for the
+# length of an import; this lock keeps two imports from overlapping, so each
+# import restores the original function it saved.
+_OB_IMPORT_LOCK = threading.Lock()
 
 
 def _log_sql(statement: str) -> None:
@@ -331,9 +338,8 @@ class PipelinePilotTools:
             key = vault.get_secret(vault.OB_KEY_ITEM, "mcp-ob-import")
             # ob_bridge creates raw sqlite3 connections rather than using
             # database._connect. Temporarily trace those connections too so
-            # this tool does not create an unlogged SQL path.
-            original_connect = sqlite3.connect
-
+            # this tool does not create an unlogged SQL path. The original
+            # function is captured under the lock below.
             def traced_raw_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
                 connection = original_connect(*args, **kwargs)
                 try:
@@ -345,9 +351,11 @@ class PipelinePilotTools:
                     ) from error
                 return connection
 
-            sqlite3.connect = traced_raw_connect
-            try:
-                return ob_bridge.run_import(self.db_path, url, key)
-            finally:
-                sqlite3.connect = original_connect
+            with _OB_IMPORT_LOCK:
+                original_connect = sqlite3.connect
+                sqlite3.connect = traced_raw_connect
+                try:
+                    return ob_bridge.run_import(self.db_path, url, key)
+                finally:
+                    sqlite3.connect = original_connect
         return self._run(operation)
