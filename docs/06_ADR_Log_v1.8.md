@@ -1402,7 +1402,7 @@ The sentence "The cover letter is never written from the master resume" is remov
 ## ADR-019: MCP Server on the mcp 2.x SDK
 
 **Date:** December 12, 2026
-**Status:** Accepted (Jonathan Openshaw, December 12, 2026). Implemented December 12, 2026 on branch `adr-019-mcp-2x`; see Implementation Notes. Code review: round 1 Gee and Lexi APPROVE_WITH_CHANGES; confirmation round Lexi CONFIRM, Gee OBJECT (test guards, teardown check, wording, and the import concurrency gap); those addressed in the confirmation-corrections commit, including Decision 6 (owner decision, December 12, 2026). Confirmation round 2 (December 13, 2026): Lexi CONFIRM, Gee CONFIRM; no further review required. Claude Desktop operational acceptance (Decision 5) pending.
+**Status:** Accepted (Jonathan Openshaw, December 12, 2026). Implemented December 12, 2026 on branch `adr-019-mcp-2x`; see Implementation Notes. Code review: round 1 Gee and Lexi APPROVE_WITH_CHANGES; confirmation round Lexi CONFIRM, Gee OBJECT (test guards, teardown check, wording, and the import concurrency gap); those addressed in the confirmation-corrections commit, including Decision 6 (owner decision, December 12, 2026). Confirmation round 2 (December 13, 2026): Lexi CONFIRM, Gee CONFIRM; no further review required. Merged to `main` December 13, 2026 (`9fc999a`). Claude Desktop operational acceptance (Decision 5) passed December 13, 2026; Verified after three later real uses.
 **Amends:** none. Touches the MCP server's SDK import, the dependency pin, the OpenBrain import lock (Decision 6), one new test file and the documents.
 
 ### Context
@@ -1463,9 +1463,16 @@ Implemented December 12, 2026 on branch `adr-019-mcp-2x`: `b02db20` (fix: import
 
 **SDK teardown (Gee G-3).** In both mcp 2.0.0 and 2.3.0, `stdio_client` stops the server inside a cancellation shield with bounded waits: it closes stdin, waits 2 seconds, kills the process tree (a hard kill on Windows), then waits 2 more seconds. Test 3 exercises this on each platform the suite runs on.
 
-**Results.** Before review: Linux 488 passed on mcp 2.0.0 and 2.3.0; Windows (owner, Python 3.14, mcp 2.0.0, at `5d08150`) 488 passed in 22.93s. After round 1 corrections (`ac48434`): Linux 490 passed on mcp 2.0.0 and on mcp 2.3.0; Windows (owner, Python 3.14, mcp 2.0.0) 490 passed in 27.14s and again in 25.81s, including test 3 on Windows; `git fsck` clean. After the confirmation corrections (`3a3e601`): Linux 492 passed on mcp 2.0.0 and on mcp 2.3.0; Windows (owner, Python 3.14, mcp 2.0.0) 492 passed in 51.12s. Claude Desktop not yet reconnected.
+**Results.** Before review: Linux 488 passed on mcp 2.0.0 and 2.3.0; Windows (owner, Python 3.14, mcp 2.0.0, at `5d08150`) 488 passed in 22.93s. After round 1 corrections (`ac48434`): Linux 490 passed on mcp 2.0.0 and on mcp 2.3.0; Windows (owner, Python 3.14, mcp 2.0.0) 490 passed in 27.14s and again in 25.81s, including test 3 on Windows; `git fsck` clean. After the confirmation corrections (`3a3e601`): Linux 492 passed on mcp 2.0.0 and on mcp 2.3.0; Windows (owner, Python 3.14, mcp 2.0.0) 492 passed in 51.12s.
 
-**Verification still to do:** after the merge, the owner re-adds the Claude Desktop entry and checks that Desktop starts the server with the intended interpreter, that 15 tools are discoverable, that `pipi_get_dashboard` returns production data, that one write on a real opportunity of his choice succeeds and shows in the desktop app, that SQL logging stays on stderr, and that no server process is left running after Desktop restarts. Counted as Verified after three later real uses with no recurrence.
+**Operational acceptance (Decision 5), December 13, 2026, after the merge.** The `pipelinepilot` entry was re-added to Claude Desktop's MCP configuration with the full path of the intended interpreter (Python 3.14 with mcp 2.0.0) as `command`, rather than the README's bare `python`, because the owner's machine also has the Microsoft Store `python.exe` alias on `PATH`. Before restarting Desktop, the server was started the same way with the SDK client against the production configuration: 15 tools, `pipi_get_dashboard` returned production data, stderr carried only `PIPI-MCP` SQL lines, and no server process remained afterwards. After the restart, through Claude Desktop:
+
+- **Interpreter and tools:** Desktop started `server.py` with the configured interpreter; the connector listed all 15 `pipi_` tools.
+- **Read:** `pipi_get_dashboard` returned production data (22 active; full status history), matching the pre-flight run.
+- **Write:** `pipi_close_opportunity` set a real opportunity to Rejected after the employer's rejection email, with communication notes; the folder moved to the archive root, and a read-only database query confirmed status, `archived = 1` and the modified date.
+- **No stray process:** Desktop starts two server processes (one per Claude client surface), both children of Desktop. After Desktop was quit and reopened, both earlier processes and their parent had ended and two new ones were running.
+
+**Still to do:** counted as Verified after three later real uses with no recurrence.
 
 ### Code Review Record (December 12, 2026)
 
