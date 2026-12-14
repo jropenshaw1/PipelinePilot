@@ -1402,7 +1402,7 @@ The sentence "The cover letter is never written from the master resume" is remov
 ## ADR-019: MCP Server on the mcp 2.x SDK
 
 **Date:** December 12, 2026
-**Status:** Accepted (Jonathan Openshaw, December 12, 2026). Implemented December 12, 2026 on branch `adr-019-mcp-2x`; see Implementation Notes. Code review: round 1 Gee and Lexi APPROVE_WITH_CHANGES; confirmation round Lexi CONFIRM, Gee OBJECT (test guards, teardown check, wording, and the import concurrency gap); those addressed in the confirmation-corrections commit, including Decision 6 (owner decision, December 12, 2026); Gee's second confirmation pending.
+**Status:** Accepted (Jonathan Openshaw, December 12, 2026). Implemented December 12, 2026 on branch `adr-019-mcp-2x`; see Implementation Notes. Code review: round 1 Gee and Lexi APPROVE_WITH_CHANGES; confirmation round Lexi CONFIRM, Gee OBJECT (test guards, teardown check, wording, and the import concurrency gap); those addressed in the confirmation-corrections commit, including Decision 6 (owner decision, December 12, 2026). Confirmation round 2 (December 13, 2026): Lexi CONFIRM, Gee CONFIRM; no further review required. Claude Desktop operational acceptance (Decision 5) pending.
 **Amends:** none. Touches the MCP server's SDK import, the dependency pin, the OpenBrain import lock (Decision 6), one new test file and the documents.
 
 ### Context
@@ -1443,7 +1443,7 @@ The sentence "The cover letter is never written from the master resume" is remov
 - The new tests start subprocesses and take about fifteen seconds together; they are the only tests that run the server end to end.
 - **Tools may now run concurrently** (Context 2). Every tool opens its own SQLite connection per call through `database._connect`, so no connection is shared between threads; simultaneous writes rely on SQLite's locking, the server's existing one retry on "database is locked", and the archive lock file (ADR-014). `pipi_run_ob_import` swaps the process-wide `sqlite3.connect` for a tracing wrapper while it runs; Decision 6 keeps two imports from overlapping, so the swap is always undone. While an import runs, other tools that open connections through `sqlite3.connect` also get the wrapper: it calls the saved function and sets the same `_log_sql` trace callback those connections already receive through `database._connect`, so their behavior does not change. Duplicate quick-fit rows were never possible from overlapping imports: `quick_fit_log.ob_thought_id` has a unique index and `ob_bridge` skips duplicates.
 - `MCPServer("PipelinePilot")` without a `version` argument reports an empty server version to clients. Display only; not changed.
-- Still open and not part of this ADR: auto-retry after a database unlock (F2), the MCP PRD scenario 39 test, per-connection tracing in place of the `pipi_run_ob_import` global patch, and any adoption of mcp 2.x features.
+- Still open and not part of this ADR: auto-retry after a database unlock (F2), the MCP PRD scenario 39 test, per-connection tracing in place of the `pipi_run_ob_import` global patch, any adoption of mcp 2.x features, and the non-blocking test hardening from confirmation round 2 (Gee CR2-1 to CR2-3: Windows process check, PID file and cleanup order in test 3, thread termination and an exception-path case for test 5).
 
 ### Implementation Notes
 
@@ -1463,7 +1463,7 @@ Implemented December 12, 2026 on branch `adr-019-mcp-2x`: `b02db20` (fix: import
 
 **SDK teardown (Gee G-3).** In both mcp 2.0.0 and 2.3.0, `stdio_client` stops the server inside a cancellation shield with bounded waits: it closes stdin, waits 2 seconds, kills the process tree (a hard kill on Windows), then waits 2 more seconds. Test 3 exercises this on each platform the suite runs on.
 
-**Results.** Before review: Linux 488 passed on mcp 2.0.0 and 2.3.0; Windows (owner, Python 3.14, mcp 2.0.0, at `5d08150`) 488 passed in 22.93s. After round 1 corrections (`ac48434`): Linux 490 passed on mcp 2.0.0 and on mcp 2.3.0; Windows (owner, Python 3.14, mcp 2.0.0) 490 passed in 27.14s and again in 25.81s, including test 3 on Windows; `git fsck` clean. After the confirmation corrections: see the confirmation round below. Claude Desktop not yet reconnected.
+**Results.** Before review: Linux 488 passed on mcp 2.0.0 and 2.3.0; Windows (owner, Python 3.14, mcp 2.0.0, at `5d08150`) 488 passed in 22.93s. After round 1 corrections (`ac48434`): Linux 490 passed on mcp 2.0.0 and on mcp 2.3.0; Windows (owner, Python 3.14, mcp 2.0.0) 490 passed in 27.14s and again in 25.81s, including test 3 on Windows; `git fsck` clean. After the confirmation corrections (`3a3e601`): Linux 492 passed on mcp 2.0.0 and on mcp 2.3.0; Windows (owner, Python 3.14, mcp 2.0.0) 492 passed in 51.12s. Claude Desktop not yet reconnected.
 
 **Verification still to do:** after the merge, the owner re-adds the Claude Desktop entry and checks that Desktop starts the server with the intended interpreter, that 15 tools are discoverable, that `pipi_get_dashboard` returns production data, that one write on a real opportunity of his choice succeeds and shows in the desktop app, that SQL logging stays on stderr, and that no server process is left running after Desktop restarts. Counted as Verified after three later real uses with no recurrence.
 
@@ -1500,4 +1500,18 @@ Reviewed: `89570fc` and `ac48434`.
 | CR-4 | Minor | CHANGELOG still says results are unchanged; ADR still says Windows not run after corrections | Fixed: CHANGELOG wording matches the PRD; Windows runs recorded above |
 | L-3 | Major | The import's process-wide `sqlite3.connect` swap is a real race once tools run concurrently; "only extra log lines" was not established | Fixed by owner decision (Decision 6, Gee's option B): one lock around the whole swap and import; test 5; the effect on other tools during an import is stated in Consequences. Per-connection tracing (option C) stays open |
 
-After the confirmation corrections: Linux 492 passed on mcp 2.0.0 and on mcp 2.3.0 (five MCP server tests). Windows not yet run on these commits.
+After the confirmation corrections: Linux 492 passed on mcp 2.0.0 and on mcp 2.3.0 (five MCP server tests); Windows (owner, Python 3.14, mcp 2.0.0, at `3a3e601`) 492 passed in 51.12s.
+
+### Confirmation Round 2 (December 13, 2026)
+
+Reviewed: `b5e9e6f` and `3a3e601`. Every code quote in both replies was checked against `3a3e601` and matches.
+
+- **Lexi (Gemini 4 Neon): CONFIRM** (OpenBrain `a93207c7`). Decision 6, test 5 and CR-1 to CR-4 confirmed; no new issues. Housekeeping: record both confirmations and the Windows run (done above).
+- **Gee (OpenAI, GPT-6.2): CONFIRM** (relayed by the owner; committed to OpenBrain by Claude, `16d85a23`). CR-1 to CR-4 and the L-3 objection resolved; Decision 6 lock and test 5 approved; deferral of per-connection tracing accepted; no further confirmation round required. Non-blocking observations:
+
+| ID | Severity | Observation | Disposition |
+|---|---|---|---|
+| CR2-1 | Minor | Windows process check treats a failed `OpenProcess` as "process gone" and ignores `GetExitCodeProcess`'s return value; no `ctypes` signatures | Open: test hardening, tracked in Consequences |
+| CR2-2 | Minor | Heartbeat can stay empty if the child dies mid-write; the elapsed-time assert runs before cleanup | Open: test hardening, tracked in Consequences |
+| CR2-3 | Minor | Test 5 does not assert the threads ended after `join`; no exception-path case | Open: test hardening, tracked in Consequences |
+| CR2-4 | Info | CHANGELOG and PRD still call the tool implementations unchanged next to the lock; Windows run at `3a3e601` not recorded | Fixed: CHANGELOG and PRD v1.6 wording; Windows run recorded above |
